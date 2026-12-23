@@ -858,7 +858,8 @@ impl<'a> Checking<'a, '_> {
             (m.walked.iter_mut()).for_each(|it| self.texts.share(&mut it.module));
         }
         graph.complete(
-            &mut self.modules[self.told..],
+            &mut self.modules,
+            self.told,
             &mut self.table.refused_bodies_mut(),
             self.opts,
         );
@@ -2396,6 +2397,8 @@ impl<'a> Checking<'a, '_> {
             tactic_calls: header.tactic_calls().map(<[_]>::to_vec),
             handles: header.handles().to_vec(),
             rests_on: header.rests_on().to_vec(),
+            passes_whole: rests::whole_modules_of(header.passes()),
+            rests_on_as_written: None,
             asked_for: false,
             not_accepted: Vec::new(),
         });
@@ -2660,6 +2663,9 @@ impl<'a> Checking<'a, '_> {
                     handles: (m.artifact.as_ref())
                         .map_or_else(Vec::new, |file| file.head().handles().to_vec()),
                     rests_on,
+                    passes_whole: (m.artifact.as_ref())
+                        .map_or_else(Vec::new, |file| rests::whole_modules_of(file.head().passes())),
+                    rests_on_as_written: None,
                     asked_for: false,
                     not_accepted: Vec::new(),
                 });
@@ -2765,6 +2771,8 @@ impl<'a> Checking<'a, '_> {
                     unused: Vec::new(),
                     handles: Vec::new(),
                     rests_on: Vec::new(),
+                    passes_whole: Vec::new(),
+                    rests_on_as_written: None,
                     asked_for: false,
                     not_accepted: Vec::new(),
                 });
@@ -3080,6 +3088,8 @@ impl<'a> Checking<'a, '_> {
                 unused: Vec::new(),
                 handles: Vec::new(),
                 rests_on: Vec::new(),
+                passes_whole: Vec::new(),
+                rests_on_as_written: None,
                 asked_for: false,
                 not_accepted: Vec::new(),
             });
@@ -3115,6 +3125,8 @@ impl<'a> Checking<'a, '_> {
                 unused: Vec::new(),
                 handles: Vec::new(),
                 rests_on: Vec::new(),
+                passes_whole: Vec::new(),
+                rests_on_as_written: None,
                 asked_for: false,
                 not_accepted: Vec::new(),
             });
@@ -3146,6 +3158,8 @@ impl<'a> Checking<'a, '_> {
                 unused: Vec::new(),
                 handles: Vec::new(),
                 rests_on: Vec::new(),
+                passes_whole: Vec::new(),
+                rests_on_as_written: None,
                 asked_for: false,
                 not_accepted: Vec::new(),
             });
@@ -4436,6 +4450,8 @@ impl<'a> Checking<'a, '_> {
             tactic_calls,
             handles,
             rests_on,
+            passes_whole: Vec::new(),
+            rests_on_as_written: None,
             asked_for: false,
             not_accepted: Vec::new(),
         });
@@ -4613,11 +4629,14 @@ impl<'a> Checking<'a, '_> {
             self.each_item_is_at_home(graph);
         }
         graph.complete(
-            &mut self.modules[self.told..],
+            &mut self.modules,
+            self.told,
             &mut self.table.refused_bodies_mut(),
             self.opts,
         );
         self.tells_of_the_new_reports(graph);
+        // (a child that comes after what passes on its parent: every report is settled again)
+        graph.settle_lists(&mut self.modules, 0, self.opts);
         if let Some(last) = self.in_hand {
             self.lets_go_of_its_tree(graph, last);
             graph.mods[last].brought_items |=
