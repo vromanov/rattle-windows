@@ -17,3 +17,10 @@ unsafe extern "C" {}
 
 #[global_allocator]
 static ALLOCATOR: allocator::Allocator = allocator::Allocator;
+
+/// The module loader asks whether `path`, a file below `base`, is spelled as the disk has it. Linux opens a file under
+/// that name alone, so the answer is always yes. On Windows antt.dll answers.
+#[unsafe(no_mangle)]
+pub extern "C" fn rattle_antt_spelled(_base: *const u8, _base_len: usize, _path: *const u8, _path_len: usize) -> u32 {
+    0
+}

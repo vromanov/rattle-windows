@@ -13,6 +13,7 @@ mod asked;
 pub(crate) mod findings;
 mod included;
 mod paths;
+mod spelled;
 pub(crate) mod rs_files;
 
 use crate::Session;
@@ -350,6 +351,7 @@ impl Session {
         requires never_panics { (call : _) (it : _) (path : _) → F-Files.read-allows call it path panic → ⊥ }
     {
         let folder = root.rsplit_once('/').map_or(".", |(folder, _)| folder);
+        let files = &spelled::BelowRoot { files, root, folder };
         let mut next = vec![Place {
             id: ItemId::root(self.name.as_str()),
             path: String::from(root),

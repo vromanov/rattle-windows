@@ -1,0 +1,39 @@
+//! Windows also opens a file under another spelling of its name, which Linux refuses. So the loader reads every file but
+//! the root, which the user typed, only under its own name: each of its names below the root's folder as the disk has it.
+
+use files::Files;
+use std::io::{self, ErrorKind};
+
+unsafe extern "C" {
+    safe fn rattle_antt_spelled(base: *const u8, base_len: usize, path: *const u8, path_len: usize) -> u32;
+}
+
+pub(super) struct BelowRoot<'a, F> {
+    pub files: &'a F,
+    pub root: &'a str,
+    pub folder: &'a str,
+}
+
+// It holds only references, whatever `F` is.
+impl<F> Drop for BelowRoot<'_, F> {
+    fn drop(&mut self) {}
+}
+
+impl<F: Files> Files for BelowRoot<'_, F> {
+    ghost files = { λ _ _. None };
+
+    ghost is_complete = { λ _. ⊥ };
+
+    #[partial]
+    #[unconfined]
+    fn read(&self, path: &str) -> io::Result<Vec<u8>> {
+        if path != self.root {
+            match rattle_antt_spelled(self.folder.as_ptr(), self.folder.len(), path.as_ptr(), path.len()) {
+                0 => {}
+                1 => return Err(ErrorKind::NotFound.into()),
+                _ => return Err(io::Error::other("too many links in the path, or it could not be looked at")),
+            }
+        }
+        self.files.read(path)
+    }
+}
