@@ -286,7 +286,7 @@ pub fn write_object(
 
 #[unconfined]
 pub fn write_chunks(path: &str, chunks: &[Vec<u8>]) -> Result<(), String> {
-    write_each(path, chunks).map_err(|error| cannot("write", path, &error))
+    write_whole(path, |file| write_each(file, chunks))
 }
 
 const TAIL_LENGTH_BYTES: usize = 8;
@@ -294,7 +294,7 @@ const TAIL_LENGTH_BYTES: usize = 8;
 /// Ends the file with bytes that another reader is to find there, and their length.
 #[unconfined]
 pub fn write_with_tail(path: &str, head: &[Vec<u8>], tail: &[u8]) -> Result<(), String> {
-    write_each_and_tail(path, head, tail).map_err(|error| cannot("write", path, &error))
+    write_whole(path, |file| write_each_and_tail(file, head, tail))
 }
 
 /// Returns what is before the tail, and the tail's length. A file of another kind gives some bytes from
@@ -335,7 +335,20 @@ fn append_from(path: &str, start: u64, bytes: &mut Vec<u8>) -> io::Result<usize>
 
 #[unconfined]
 pub fn write(path: &str, bytes: &[u8]) -> Result<(), String> {
-    fs::write(path, bytes).map_err(|error| cannot("write", path, &error))
+    write_whole(path, |file| file.write_all(bytes))
+}
+
+/// Writes a file beside its place and then gives it its name. So a reader beside this step finds the whole file or the
+/// one before it, never a part. What isn't a regular file, such as `/dev/null`, is written where it is.
+#[unconfined]
+fn write_whole(path: &str, fill: impl FnOnce(&mut File) -> io::Result<()> + Drop) -> Result<(), String> {
+    if fs::metadata(path).is_ok_and(|old| !old.is_file()) {
+        let mut file = create(path).map_err(|error| cannot("write", path, &error))?;
+        return fill(&mut file).map_err(|error| cannot("write", path, &error));
+    }
+    let (mut file, partial) = begin_executable(path)?;
+    let outcome = fill(&mut file).map_err(|error| cannot("write", path, &error));
+    end_executable(path, file, &partial, outcome)
 }
 
 /// Removes an earlier run's output, so that it can't outlive a step that fails or crashes.
@@ -429,8 +442,8 @@ pub fn partial_path(path: &str) -> String {
 }
 
 #[unconfined]
-fn write_each(path: &str, chunks: &[Vec<u8>]) -> io::Result<()> {
-    let (mut file, mut short) = (create(path)?, Vec::new());
+fn write_each(file: &mut File, chunks: &[Vec<u8>]) -> io::Result<()> {
+    let mut short = Vec::new();
     for chunk in chunks {
         if short.len().saturating_add(chunk.len()) > BUFFER_BYTES {
             file.write_all(&short)?;
@@ -446,8 +459,7 @@ fn write_each(path: &str, chunks: &[Vec<u8>]) -> io::Result<()> {
 }
 
 #[unconfined]
-fn write_each_and_tail(path: &str, head: &[Vec<u8>], tail: &[u8]) -> io::Result<()> {
-    let mut file = create(path)?;
+fn write_each_and_tail(file: &mut File, head: &[Vec<u8>], tail: &[u8]) -> io::Result<()> {
     for chunk in head {
         file.write_all(chunk)?;
     }
