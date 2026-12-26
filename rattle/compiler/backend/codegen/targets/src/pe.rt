@@ -21,9 +21,10 @@ use base::Name;
 use link::Rope;
 use link::section::{self, PAGE_BYTES, Section, Sizes};
 use link::layout::Layout;
+use link::elf::symbols::{is_listed, write_name};
 use link::parts::Parts;
 use link::{Error, contents, elf, reach};
-use object::{Object, Runtime, Symbol};
+use object::{Contents, Definition, Object, Runtime, Symbol};
 use pool::Pool;
 use object::windows::{WINDOWS_DLLS, WINDOWS_IMPORTS};
 
@@ -95,7 +96,7 @@ pub fn link_windows(
     has_windows: bool,
     dlls: &[(String, Vec<Name>)],
     pool: &Pool,
-) -> Result<Rope, Error> {
+) -> Result<(Rope, Vec<u8>), Error> {
     let layout = Layout::new_in(objects, pool)?;
     if !reach::is_small(&layout) {
         return Err(Error::TooLarge);
@@ -119,7 +120,37 @@ pub fn link_windows(
         contents::joined(variables),
     );
     let entry = layout.address(Symbol::Runtime(Runtime::Start));
-    Ok(write(layout.sizes(), entry, has_windows, dlls, body))
+    Ok((write(layout.sizes(), entry, has_windows, dlls, body), map(objects, &layout)))
+}
+
+/// Where each function of the program is, for a profiler: a line for each, in the order of the addresses, with its
+/// address in the image, its size in bytes and its name.
+fn map(objects: &[Object], layout: &Layout<'_>) -> Vec<u8> {
+    let mut functions: Vec<(u64, &Definition)> = Vec::new();
+    for object in objects {
+        for batch in object.batches() {
+            for definition in batch.definitions() {
+                let is_code = matches!(definition.contents(), Contents::Code(_));
+                if is_code && is_listed(definition) && layout.defines(definition.symbol()) {
+                    functions.push((layout.address(definition.symbol()), definition));
+                }
+            }
+        }
+    }
+    functions.sort_unstable_by_key(|it| it.0);
+    let mut out = Vec::new();
+    let mut last = 0;
+    for (address, definition) in functions {
+        if address != last {
+            last = address;
+            out.extend_from_slice(format!("{address:08x} {} ", definition.contents().size()).as_bytes());
+            write_name(&mut out, definition);
+            // `write_name` ends the name as a string table does.
+            out.pop();
+            out.push(b'\n');
+        }
+    }
+    out
 }
 
 /// The whole file. `body` is what `elf::join_sections` made, and `entry` is the start's address.

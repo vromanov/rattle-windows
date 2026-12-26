@@ -63,7 +63,7 @@ pub fn link_windows_program(
     limits: CompilationConfig,
     config: RuntimeConfig,
     pool: &Pool,
-) -> Result<Rope, Error> {
+) -> Result<(Rope, Vec<u8>), Error> {
     let Start { main, fills } = start;
     let reserve = tables::stack_reserve();
     let calls = in_objects(&objects, pool);

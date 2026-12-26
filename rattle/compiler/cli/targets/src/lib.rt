@@ -117,7 +117,7 @@ fn link_started(arguments: &Arguments<'_>, needed: Vec<Object>, start: Start, po
         }
         both.map(|it| it.0)
     } else {
-        other_targets::link_windows_program(needed, start, &[], None, limits, config, pool)
+        other_targets::link_windows_program(needed, start, &[], None, limits, config, pool).map(|it| it.0)
     };
     write(arguments, linked.map_err(|error| problem(arguments, &error))?, pool)
 }
@@ -180,9 +180,10 @@ fn link_with_dlls(
     // `ExitProcess` is the first function that the runtime imports.
     let exit = other_adapters::windows::exit(0);
     let start = Start::of(arguments.crate_name, &needed, pool).map_err(|error| problem(arguments, &error))?;
-    let program = other_targets::link_windows_program(needed, start, &dlls, Some(exit), limits, config, pool)
+    let (program, map) = other_targets::link_windows_program(needed, start, &dlls, Some(exit), limits, config, pool)
         .map_err(|error| problem(arguments, &error))?;
-    disk::write_executable(arguments.output, &program)
+    disk::write_executable(arguments.output, &program)?;
+    disk::write(&format!("{}.map", arguments.output), &map)
 }
 
 fn link_hosted(
