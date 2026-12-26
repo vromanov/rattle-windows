@@ -238,7 +238,7 @@ impl Below {
 
     /// Whether this is the output of a lower step of a build, and not a cache of the host's own, whose files are judged as the check's own are.
     pub(crate) fn is_a_steps(&self) -> bool {
-        self.archive.is_some() || self.dir.join(CARRIED).is_dir()
+        self.archive.is_some() || crate::disk::is_dir(self.dir.join(CARRIED))
     }
 
     /// To be asked of a step's alone: a plain directory answers yes too.
@@ -260,7 +260,7 @@ impl Below {
             Some(archive) => read_whole(&**archive, file),
             None => {
                 let path = file.place_in(&self.dir);
-                as_on_linux(&self.dir, &path, std::fs::read(&path))
+                as_on_linux(&self.dir, &path, crate::disk::read(&path))
             }
         }
     }
@@ -392,6 +392,7 @@ impl Lower {
         (self.all.iter().zip(&*self.folders)).all(|(b, folder)| {
             let now = || libc::open_folder(&b.dir.join(CARRIED)).ok().and_then(|it| libc::file_identity(&it));
             let stayed = |open: &std::fs::File| libc::file_identity(open).is_some_and(|it| Some(it) == now());
+            let unheld = unheld || crate::disk::in_pack(b.dir.join(CARRIED));
             (folder.iter()).all(|it| it.as_ref().map_or(unheld, stayed))
         })
     }
@@ -515,7 +516,7 @@ impl Lower {
                 let list = |folder: &std::path::Path| -> std::io::Result<Vec<_>> {
                     let dir = &self.all[at as usize].dir;
                     let path = dir.join(folder);
-                    let files = as_on_linux(dir, &path, std::fs::read_dir(&path))?;
+                    let files = as_on_linux(dir, &path, crate::disk::read_dir(&path))?;
                     (files.map(|it| Ok((folder.join(it?.file_name()).into(), at)))).collect()
                 };
                 let folder = std::path::Path::new(CARRIED);
@@ -583,7 +584,7 @@ impl ReadFrom {
     pub(crate) fn bytes(&self) -> std::io::Result<Vec<u8>> {
         match &self.archived {
             Some((archive, name)) => read_whole(&**archive, FileBelow::Checked(name)),
-            None => self.in_its_folder(std::fs::read(&self.path)),
+            None => self.in_its_folder(crate::disk::read(&self.path)),
         }
     }
 
@@ -615,7 +616,7 @@ impl ReadFrom {
                 file.ok()?.read_exact(&mut piece).ok()?;
             }
             None => {
-                let mut file = self.in_its_folder(std::fs::File::open(&self.path)).ok()?;
+                let mut file = self.in_its_folder(crate::disk::File::open(&self.path)).ok()?;
                 file.seek(std::io::SeekFrom::Start(from)).ok()?;
                 file.read_exact(&mut piece).ok()?;
             }
@@ -650,7 +651,7 @@ impl ReadFrom {
         match &self.archived {
             Some((archive, name)) => Ok(Some(archive.open(FileBelow::Checked(name))?.0)),
             None => self
-                .in_its_folder(std::fs::metadata(&self.path))
+                .in_its_folder(crate::disk::metadata(&self.path))
                 .map(|met| met.is_file().then_some(met.len())),
         }
     }
@@ -893,7 +894,7 @@ impl Stated {
             Some(archive) => archive.open(file).map(|_| ()),
             None => {
                 let path = file.place_in(&b.dir);
-                as_on_linux(&b.dir, &path, std::fs::metadata(&path).map(|_| ()))
+                as_on_linux(&b.dir, &path, crate::disk::metadata(&path).map(|_| ()))
             }
         };
         let absent = |e: std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
@@ -1064,7 +1065,7 @@ pub(crate) fn lines_not_pub(b: &Below, name: &str) -> Option<u64> {
         Some(archive) => archive.open(file).ok()?.1,
         None => {
             let path = file.place_in(&b.dir);
-            Box::new(as_on_linux(&b.dir, &path, std::fs::File::open(&path)).ok()?)
+            Box::new(as_on_linux(&b.dir, &path, crate::disk::File::open(&path)).ok()?)
         }
     };
     let head = crate::artifact::head_of(reader).ok()?;
@@ -1081,7 +1082,7 @@ pub(crate) fn files_in(
     folder: &std::path::Path,
 ) -> std::io::Result<Vec<(String, std::path::PathBuf)>> {
     let files = |folder: &std::path::Path| {
-        let all = std::fs::read_dir(folder)?.map(|entry| Ok(entry?.path()));
+        let all = crate::disk::read_dir(folder)?.map(|entry| Ok(entry?.path()));
         let all = all.collect::<std::io::Result<Vec<_>>>()?.into_iter();
         std::io::Result::Ok(all.filter(|path| path.extension().is_some_and(|e| e == "oantt")))
     };
@@ -1093,7 +1094,7 @@ pub(crate) fn files_in(
         long => long?,
     };
     for p in long {
-        let header = match std::fs::read(&p) {
+        let header = match crate::disk::read(&p) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             bytes => crate::artifact::Header::parse(&bytes?),
         };
@@ -1208,7 +1209,7 @@ impl Listed {
     /// `None`: the directory cannot be listed.
     pub(crate) fn of(cache: &Cache) -> Option<Listed> {
         let mut all = crate::hash::TextSet::default();
-        for it in std::fs::read_dir(&cache.dir).ok()? {
+        for it in crate::disk::read_dir(&cache.dir).ok()? {
             let name = it.ok()?.file_name();
             let module = name.to_str().and_then(|it| it.strip_suffix(".oantt"));
             all.extend(module.map(str::to_string));

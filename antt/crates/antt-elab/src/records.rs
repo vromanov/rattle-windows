@@ -382,7 +382,7 @@ impl Pack {
     /// The pack at `path` for `module`, or an empty one together with WHY when there is no
     /// usable pack there (no file; damaged; another build's or module's; unreadable).
     pub fn read(path: &std::path::Path, module: &str, library: &str) -> (Pack, Option<String>) {
-        Pack::of_a_read(std::fs::read(path), module, library)
+        Pack::of_a_read(crate::disk::read(path), module, library)
     }
 
     /// [`Pack::read`], of what the read of the file gave.

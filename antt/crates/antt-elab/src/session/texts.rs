@@ -436,7 +436,7 @@ impl ProjectModules {
                 // (whether a plug-in has the module is not known here: the walk down the tree says so)
                 if let Some(why) = self.project.undeclared_hint(&own)
                     && let Some(path) = self.project.path_of(&own)
-                    && !(a_root && path.is_file() && self.project.usable_module(&own).is_ok())
+                    && !(a_root && crate::disk::is_file(&path) && self.project.usable_module(&own).is_ok())
                 {
                     return Err(WhyNot::whole(why));
                 }

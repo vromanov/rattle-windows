@@ -37,7 +37,7 @@ impl Filed {
             return Err(refusal(&axiom.module));
         }
         let own = cache(own);
-        if let Some(name) = modules.iter().find(|it| own.path_of(it).exists()) {
+        if let Some(name) = modules.iter().find(|it| antt_elab::disk::exists(own.path_of(it))) {
             return Err(refusal(name));
         }
         let caches = project.caches.iter().map(|it| cache(it)).collect();
@@ -65,7 +65,7 @@ pub(super) fn add(folder: &Path, names: Vec<String>) -> std::io::Result<()> {
 }
 
 fn listed_in(folder: &Path) -> Vec<String> {
-    let text = std::fs::read_to_string(folder.join(LIST)).unwrap_or_default();
+    let text = antt_elab::disk::read_to_string(folder.join(LIST)).unwrap_or_default();
     let whole = text.strip_suffix(&format!("\n{END}\n")).unwrap_or_default();
     whole.lines().map(String::from).collect()
 }

@@ -1279,7 +1279,7 @@ pub(crate) fn shown_under(
 /// The HEAD of the cached file at `path`: its bytes up to the end of its `--@ head` line, and no more of the file is read
 /// than the blocks that hold them. A file that has no such line, as a source-only mark has none, is given whole.
 pub fn read_head(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
-    head_of(std::fs::File::open(path)?)
+    head_of(crate::disk::File::open(path)?)
 }
 
 /// An artifact's header lines, parsed.
@@ -4745,7 +4745,7 @@ impl BuiltIn {
     pub(crate) fn open(dir: &std::path::Path, added: &str, reads: bool, writes: bool) -> BuiltIn {
         let (key, path) = (Self::first_line(), dir.join(Self::FILE));
         let whole = || {
-            let mut bytes = std::fs::read(&path).ok()?;
+            let mut bytes = crate::disk::read(&path).ok()?;
             let sum = bytes.split_off(bytes.len().checked_sub(Self::sum(&[]).len())?);
             (sum == Self::sum(&[&bytes]).as_bytes()).then_some(())?;
             Some(bytes.strip_prefix(key.as_bytes())?.to_vec())

@@ -255,12 +255,12 @@ impl Reading {
             let real = match folder == folder_of(&it.file) {
                 true => resolved(folder),
                 false => crate::project::spelled(folder)
-                    .and_then(|()| std::fs::canonicalize(folder))
+                    .and_then(|()| crate::disk::canonicalize(folder))
                     .map_err(|e| bad(format!("cannot read its {PROJECT_FILE}: {e}")))?,
             };
             let library = match self.met.get(&real) {
                 Some(&library) => library,
-                None if folder.is_file() => self.admit_interface(folder).map_err(bad)?,
+                None if crate::disk::is_file(folder) => self.admit_interface(folder).map_err(bad)?,
                 None => {
                     let file = folder.join(PROJECT_FILE);
                     let text = text_of(&file)

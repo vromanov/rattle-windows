@@ -46,6 +46,7 @@ pub mod carried;
 pub mod cst;
 mod deep;
 mod directory;
+pub mod disk;
 pub mod elab;
 pub mod error;
 mod evacuate;

@@ -95,16 +95,21 @@ impl Interface {
     /// `whole`: it is read now, and held to its sum.
     pub(crate) fn read(file: &Path, whole: bool) -> Result<Interface, String> {
         // (a pipe would never end)
-        if file.metadata().is_ok_and(|it| !it.is_file()) {
+        if crate::disk::metadata(file).is_ok_and(|it| !it.is_file()) {
             return Err("it is no file".into());
         }
-        let (it, by) = match whole {
-            true => {
+        // A file of the pack is in memory, and the pack was held to its digest when it was mapped.
+        let packed = crate::disk::bytes_of(file).map(|bytes| {
+            Interface::of(Lent::new(Arc::new(bytes), 0..bytes.len()).expect("it has them"))
+        });
+        let (it, by) = match (packed, whole) {
+            (Some(it), _) => it?,
+            (None, true) => {
                 let all = Lent::from(std::fs::read(file).map_err(|e| e.to_string())?);
                 let it = Interface::of(all.clone())?;
                 summed(&all).map(|()| it)?
             }
-            false => {
+            (None, false) => {
                 let open = std::fs::File::open(file).map_err(|e| e.to_string())?;
                 let then = length_and_time(&open).map_err(|e| e.to_string())?;
                 let (by, root, parts, sum) = places(&open, then.0 as usize, true)?;
@@ -221,7 +226,7 @@ impl std::io::Read for Stretch<'_> {
 fn standing_in(src: &Path, library: &str) -> Vec<(String, PathBuf)> {
     let (mut folders, mut found) = (vec![(library.to_string(), src.to_path_buf())], Vec::new());
     while let Some((module, folder)) = folders.pop() {
-        for it in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        for it in crate::disk::read_dir(folder).into_iter().flatten().flatten() {
             let name = it.file_name();
             let Some(name) = name.to_str() else { continue };
             let child = name.strip_suffix(".iantt");
@@ -438,12 +443,12 @@ pub(crate) fn taken<'b>(
         }
         (Taken::Linked(folder), _) => {
             let bad = |at: &Path, why: std::io::Error| format!("{}: {why}", at.display());
-            let read = |it: std::io::Result<std::fs::DirEntry>| {
+            let read = |it: std::io::Result<crate::disk::DirEntry>| {
                 let at = it.map_err(|e| bad(folder, e))?.path();
-                let bytes = std::fs::read(&at).map_err(|e| bad(&at, e))?;
+                let bytes = crate::disk::read(&at).map_err(|e| bad(&at, e))?;
                 Ok((at.display().to_string(), bytes))
             };
-            let all = std::fs::read_dir(folder).map_err(|e| bad(folder, e))?;
+            let all = crate::disk::read_dir(folder).map_err(|e| bad(folder, e))?;
             let among = format!("in {}", folder.display());
             linked((&among, &mut all.map(read)), &files, differs)?
         }

@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::fmt;
-use std::fs::DirEntry;
+use antt_elab::disk::DirEntry;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -154,7 +154,7 @@ impl Project {
     pub fn add_cache(&mut self, folder: &str) {
         // The link fails unless they reach it, from here or from an interface.
         let folder = PathBuf::from(folder);
-        let records = std::fs::read(folder.join(IN_CACHE)).unwrap_or_default();
+        let records = antt_elab::disk::read(folder.join(IN_CACHE)).unwrap_or_default();
         self.records.take_from(&records);
         self.caches.push(folder);
     }
@@ -199,7 +199,10 @@ impl Project {
         };
 
         let interface = Arc::new(head.over(stored));
-        self.looking_for_damage.extend(interface.look_for_damage());
+        // (a pack was held to its digest when it was mapped, so its parts are not gone through again)
+        if !antt_elab::disk::in_pack(path) {
+            self.looking_for_damage.extend(interface.look_for_damage());
+        }
         self.interfaces.push((interface, is_passed_on));
     }
 
@@ -478,7 +481,7 @@ impl Project {
                 below.extend(texts.modules().filter_map(|it| Some(it.split('.').nth(1)?.to_string())));
                 continue;
             }
-            let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
+            let entries = antt_elab::disk::read_dir(folder).into_iter().flatten().flatten();
             let stem = |it: DirEntry| Some(it.path().file_stem()?.to_str()?.to_string());
             below.extend(entries.filter_map(stem));
         }
@@ -559,7 +562,7 @@ fn list_modules(
     folder: &std::path::Path,
     modules: &mut Vec<String>,
 ) -> std::io::Result<()> {
-    let mut open = vec![(root.to_string(), std::fs::read_dir(folder)?)];
+    let mut open = vec![(root.to_string(), antt_elab::disk::read_dir(folder)?)];
 
     while let Some((parent, entries)) = open.last_mut() {
         let Some(entry) = entries.next() else {
@@ -572,8 +575,8 @@ fn list_modules(
             path.file_stem().unwrap_or_default().display()
         );
 
-        if path.is_dir() {
-            open.push((child, std::fs::read_dir(&path)?));
+        if antt_elab::disk::is_dir(&path) {
+            open.push((child, antt_elab::disk::read_dir(&path)?));
         } else if path.ends_with("Lib.antt") {
             modules.push(parent.clone());
         } else if path.extension().is_some_and(|it| it == "antt") {

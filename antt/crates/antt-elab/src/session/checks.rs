@@ -901,7 +901,7 @@ fn library_roots(
         let within = |real: std::path::PathBuf| {
             real.starts_with(folder) || real.with_extension("") == folder
         };
-        let real = std::fs::canonicalize(src).map_err(|e| format!("{}: {e}", src.display()))?;
+        let real = crate::disk::canonicalize(src).map_err(|e| format!("{}: {e}", src.display()))?;
         files.retain(|file| (file.strip_prefix(src)).is_ok_and(|it| within(real.join(it))));
     }
     files.sort();
@@ -1259,7 +1259,7 @@ fn write_parts(
         let bytes = if whole {
             let anew = || std::io::Error::other("another check has written it anew");
             let is_ours = |it: &Vec<u8>| kept.iter().all(|head| it.starts_with(head));
-            std::fs::read(path).and_then(|it| Some(it).filter(is_ours).ok_or_else(anew))
+            crate::disk::read(path).and_then(|it| Some(it).filter(is_ours).ok_or_else(anew))
         } else {
             kept.map_or_else(|| read_head(&path), Ok)
         };
@@ -2046,7 +2046,7 @@ fn walk_antt(
     refused: &mut Refused,
 ) -> std::io::Result<()> {
     let mut entries = Vec::new();
-    for entry in std::fs::read_dir(dir)? {
+    for entry in crate::disk::read_dir(dir)? {
         match entry.and_then(|e| Ok((e.path(), e.file_type()?))) {
             // (it has gone since the folder was listed)
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}

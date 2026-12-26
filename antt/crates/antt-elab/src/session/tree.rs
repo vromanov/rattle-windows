@@ -716,7 +716,7 @@ pub struct Kept {
     /// while texts are kept: why a module's file could not be read (`true`), or why it is no module, as that was first found
     missing: Map<(String, bool), String>,
     /// while texts are kept: what stood at a path when it was first looked at
-    paths: Map<std::path::PathBuf, Option<std::fs::FileType>>,
+    paths: Map<std::path::PathBuf, Option<crate::disk::FileType>>,
     pub(super) looked: crate::project::Looked,
     /// by the library that a path is written in, then by the path: what it names
     /// ([`crate::session::ProjectModules`]'s `resolve`)
@@ -818,7 +818,7 @@ impl Kept {
         &mut self,
         module: &str,
         path: &std::path::Path,
-    ) -> Option<std::fs::FileType> {
+    ) -> Option<crate::disk::FileType> {
         if let Some(known) = self.paths.get(path) {
             return *known;
         }
@@ -879,7 +879,7 @@ impl Kept {
         let all = Vec::from_iter(all.map(|it| it.1).filter(|it| it.path != but));
         // (a read of a FIFO would wait for ever)
         let same = |it: &Source| {
-            it.path.is_file() && std::fs::read(&it.path).is_ok_and(|now| now == it.src.as_bytes())
+            crate::disk::is_file(&it.path) && crate::disk::read(&it.path).is_ok_and(|now| now == it.src.as_bytes())
         };
         self.looked.changed().iter().any(|it| it.0 != but)
             || self.missing.sorted().any(|it| it.0.1)
@@ -959,7 +959,7 @@ impl ReaderAhead {
     ) -> Option<(usize, Option<std::sync::Arc<Header>>)> {
         let module = (self.project.module_named(name)).filter(|_| !self.had.contains(name))?;
         self.project.usable_module(&module).ok()?;
-        let path = self.project.path_of(&module).filter(|it| it.is_file())?;
+        let path = self.project.path_of(&module).filter(|it| crate::disk::is_file(it))?;
         if held(&self.ahead).contains_key(&path) {
             return None;
         }
@@ -981,9 +981,9 @@ impl ReaderAhead {
         let look = |beginning: &str| {
             let module = self.project.resolve(from.library, beginning).ok()??;
             let path = self.project.path_of(&module)?;
-            match path.is_file() {
+            match crate::disk::is_file(&path) {
                 true => Some(Some(self.project.name_of(&module))),
-                false => path.with_extension("").is_dir().then_some(None),
+                false => crate::disk::is_dir(path.with_extension("")).then_some(None),
             }
         };
         let mut looked = crate::hash::TextMap::default();

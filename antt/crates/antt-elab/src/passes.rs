@@ -90,7 +90,7 @@ impl Table {
         }
         match self {
             Table::InAFile(file, at) => {
-                let file = std::fs::File::open(file)?;
+                let file = crate::disk::File::open(file)?;
                 let file = std::io::BufReader::with_capacity(AT_ONCE as usize, file);
                 rows_in(file, at.clone(), key, known)
             }

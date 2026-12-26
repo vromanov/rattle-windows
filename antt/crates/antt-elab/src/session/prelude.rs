@@ -163,7 +163,7 @@ pub(super) fn prelude_over(
         .filter(|_| !opts.record_info && crate::artifact::build_is_identified());
     let alone = opts.cache_below.is_empty();
     let lends = |it: &&Below| {
-        it.archive.is_none() && it.may_hold("Prim") && it.dir.join(BuiltIn::FILE).is_file()
+        it.archive.is_none() && it.may_hold("Prim") && crate::disk::is_file(it.dir.join(BuiltIn::FILE))
     };
     let dir = cache.and_then(|cache| match alone {
         true => Some(&cache.dir),

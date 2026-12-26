@@ -477,7 +477,7 @@ impl Record {
 
     /// The record `of` in the cache directory `dir`. Empty if there is none, if it is another build's, or if it is not whole.
     pub(crate) fn read_of(dir: &std::path::Path, of: Of) -> Record {
-        let bytes = std::fs::read(dir.join(of.file())).unwrap_or_default();
+        let bytes = crate::disk::read(dir.join(of.file())).unwrap_or_default();
         Self::parse(bytes, of).unwrap_or_else(|| Record::empty(of))
     }
 
@@ -734,7 +734,7 @@ impl Record {
     /// The record that lies in `dir`, if another run has written it since this one was read.
     fn written_since(&self, dir: &std::path::Path) -> Option<Record> {
         use std::io::{Read, Seek};
-        let (mut file, mut sum) = (std::fs::File::open(dir.join(self.of.file())).ok()?, [0; 8]);
+        let (mut file, mut sum) = (crate::disk::File::open(dir.join(self.of.file())).ok()?, [0; 8]);
         file.seek(std::io::SeekFrom::End(-8)).ok()?;
         file.read_exact(&mut sum).ok()?;
         let other = (!self.bytes.ends_with(&sum)).then(|| Record::read_of(dir, self.of));

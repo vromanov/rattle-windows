@@ -233,12 +233,12 @@ pub fn unreadable_name(name: &std::ffi::OsStr) -> Option<String> {
 }
 
 /// Says what stands at a path, as [`what_is_at`] does, or did earlier in the run.
-pub(crate) type Look<'a> = dyn FnMut(&Path) -> Option<std::fs::FileType> + 'a;
+pub(crate) type Look<'a> = dyn FnMut(&Path) -> Option<crate::disk::FileType> + 'a;
 
 /// What stands at `p`; a link there is not followed.
-pub(crate) fn what_is_at(p: &Path) -> Option<std::fs::FileType> {
+pub(crate) fn what_is_at(p: &Path) -> Option<crate::disk::FileType> {
     spelled_itself(p).ok()?;
-    p.symlink_metadata().ok().map(|it| it.file_type())
+    crate::disk::symlink_metadata(p).ok().map(|it| it.file_type())
 }
 
 // Windows also takes other spellings of a name (another case, a dot or a space at the end, a short name, a stream), which
@@ -282,16 +282,16 @@ fn as_typed(p: &Path) -> PathBuf {
 /// The text of the source file at `path`, under its own name.
 pub(crate) fn read_text(path: &Path) -> std::io::Result<String> {
     spelled(path)?;
-    std::fs::read_to_string(path)
+    crate::disk::read_to_string(path)
 }
 
 /// What a check goes by at a path: what stands there, of a folder only whether it is a link; and whether a link leads to a file.
-type Stood = (Option<std::fs::FileType>, bool);
+type Stood = (Option<crate::disk::FileType>, bool);
 
-fn stood(path: &Path, it: Option<std::fs::FileType>) -> Stood {
+fn stood(path: &Path, it: Option<crate::disk::FileType>) -> Stood {
     let a_link = it.is_some_and(|it| it.is_symlink());
     let counts = a_link || path.extension().is_some();
-    (it.filter(|_| counts), a_link && path.is_file())
+    (it.filter(|_| counts), a_link && crate::disk::is_file(path))
 }
 
 /// For an editor ([`Looked::noted`]): each path that was looked at for a module's file, with the module and what stood there. `None`: not the same at each look. Copies share it.
@@ -305,7 +305,7 @@ impl Looked {
     }
 
     /// [`what_is_at`] `path`, looked at for `module`.
-    pub(crate) fn at(&self, module: &str, path: &Path) -> Option<std::fs::FileType> {
+    pub(crate) fn at(&self, module: &str, path: &Path) -> Option<crate::disk::FileType> {
         let it = what_is_at(path);
         if let Some(all) = &self.0 {
             let now = Some(stood(path, it));
@@ -349,7 +349,7 @@ impl Looked {
 /// `p` as the file system resolves it (symlinks followed) when it exists, else [`normalize`]d —
 /// the one notion of "the same root" this module compares by.
 fn resolved(p: &Path) -> PathBuf {
-    std::fs::canonicalize(p).unwrap_or_else(|_| normalize(p))
+    crate::disk::canonicalize(p).unwrap_or_else(|_| normalize(p))
 }
 
 /// Whether `e` says that nothing lies at a path, and not that the system could not look.
@@ -365,7 +365,7 @@ fn is_closed(e: &std::io::Error) -> bool {
 
 /// `Err` if the system cannot say where `place` is, as with a real path that is too long, unless nothing lies there or the way [`is_closed`]. It would be compared as it is written, and could pass for another.
 fn has_a_real_path(place: &Path) -> Result<(), String> {
-    match std::fs::canonicalize(place) {
+    match crate::disk::canonicalize(place) {
         Err(e) if !(nothing_is_there(&e) || is_closed(&e)) => {
             Err(format!("{} has no real path: {e}", place.display()))
         }
@@ -402,7 +402,7 @@ impl Roots {
 
     /// `p` with its symbolic links followed, or as it is if that cannot be done.
     fn real(p: &Path) -> PathBuf {
-        std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+        crate::disk::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
     }
 
     /// [`Self::real`], once for each folder. One that is no link lies under its own name in the folder above it.
@@ -481,7 +481,7 @@ fn project_file_above(folder: &Path) -> Option<PathBuf> {
     (folder.ancestors().filter(stays_below))
         .map(|above| above.join(PROJECT_FILE))
         .find(|candidate| {
-            !(spelled_itself(candidate).and_then(|()| candidate.symlink_metadata()))
+            !(spelled_itself(candidate).and_then(|()| crate::disk::symlink_metadata(candidate)))
                 .is_err_and(|e| nothing_is_there(&e) || is_closed(&e))
         })
 }
@@ -490,8 +490,8 @@ fn project_file_above(folder: &Path) -> Option<PathBuf> {
 /// name would wait for ever.
 fn text_of(file: &Path) -> std::io::Result<String> {
     spelled(file)?;
-    match std::fs::metadata(file)?.is_file() {
-        true => std::fs::read_to_string(file),
+    match crate::disk::metadata(file)?.is_file() {
+        true => crate::disk::read_to_string(file),
         false => Err(std::io::Error::other("it is not a regular file")),
     }
 }
@@ -502,12 +502,12 @@ fn absolute(path: &Path) -> PathBuf {
 
 /// The project file to read for `path`, which is absolute so that the search passes the working directory's ancestors. `false`: it was found from the working directory, and may not include `path`.
 fn file_for(path: &Path) -> Option<(PathBuf, bool)> {
-    let written = match path.is_dir() {
+    let written = match crate::disk::is_dir(path) {
         true => path,
         false => path.parent()?,
     };
     let above = project_file_above(written)
-        .or_else(|| project_file_above(&std::fs::canonicalize(written).ok()?));
+        .or_else(|| project_file_above(&crate::disk::canonicalize(written).ok()?));
     let here = || project_file_above(&std::env::current_dir().ok()?);
     (above.map(|it| (it, true))).or_else(|| Some((here()?, false)))
 }
@@ -537,7 +537,7 @@ impl Project {
     pub(crate) fn own_file_is_read(path: &Path) -> Result<(), String> {
         has_a_real_path(path)?;
         let found = file_for(&as_typed(&absolute(path))).map(|(file, _)| file);
-        let real = std::fs::canonicalize(path).ok();
+        let real = crate::disk::canonicalize(path).ok();
         let above_the_real = real.and_then(|real| project_file_above(real.parent()?));
         (found.into_iter().chain(above_the_real))
             .try_for_each(|file| file::read_alone(&file, &Project::text(&file)?))
@@ -868,7 +868,7 @@ impl Project {
             return Some(why);
         }
         match look(&file)? {
-            it if it.is_file() || it.is_symlink() && file.is_file() && spelled(&file).is_ok() => None,
+            it if it.is_file() || it.is_symlink() && crate::disk::is_file(&file) && spelled(&file).is_ok() => None,
             it if it.is_symlink() => Some(format!(
                 "{} is a symbolic link that leads to no file",
                 file.display()

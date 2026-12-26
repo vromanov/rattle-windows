@@ -387,7 +387,7 @@ pub(super) fn a_file_was_written_since(
     judged: Option<&str>,
     whole: bool,
 ) -> bool {
-    let lies_there = std::fs::read(path)
+    let lies_there = crate::disk::read(path)
         .ok()
         .and_then(|bytes| crate::artifact::Header::parse(&bytes).ok());
     lies_there.is_some_and(|header| {
