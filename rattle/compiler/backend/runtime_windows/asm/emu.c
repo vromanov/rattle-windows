@@ -69,7 +69,7 @@ typedef u64 (API *fn_any)(u64, u64, u64, u64, u64, u64, u64, u64, u64, u64, u64,
 enum {
     EPERM = 1, ENOENT = 2, EINTR = 4, EIO = 5, EBADF = 9, EAGAIN = 11, ENOMEM = 12, EACCES = 13,
     EBUSY = 16, EEXIST = 17, EXDEV = 18, ENOTDIR = 20, EISDIR = 21, EINVAL = 22, EMFILE = 24,
-    ENOTTY = 25, ENOSPC = 28, ESPIPE = 29, EPIPE = 32, ERANGE = 34, ENAMETOOLONG = 36, ENOSYS = 38,
+    ENOTTY = 25, ENOSPC = 28, EROFS = 30, ESPIPE = 29, EPIPE = 32, ERANGE = 34, ENAMETOOLONG = 36, ENOSYS = 38,
     ENOTEMPTY = 39,
 };
 
@@ -97,6 +97,7 @@ static i64 errno_of(u32 e) {
 #define DIR_BUFFER 65536
 #define PATH_UNITS 32768
 #define SCRATCH 64
+#define PACK_PATH 1024
 #define NOT_MINE ((i64)0x8000000000000000ull)
 
 enum { K_FREE = 0, K_FILE, K_DIR, K_CONSOLE, K_PIPE, K_NULL, K_SOCKET, K_MEMORY };
@@ -112,6 +113,7 @@ struct fd {
     u32 dir_done;
     u32 datagrams;      /* a socket of datagrams */
     u32 lock;           /* which of `fd_locks` guards this one: descriptors that share a file object share it */
+    u32 packed;         /* a folder of the pack: how many of its names the listing has given */
 };
 
 #define EVENTS 1024
@@ -141,6 +143,9 @@ struct state {
     wchar *scratch[SCRATCH];        /* paths of the calls that run beside each other */
     u32 scratch_busy[SCRATCH];
     u64 renaming[PATH_UNITS / 4 + 4]; /* a FILE_RENAME_INFO with its path, under the lock */
+    const u8 *pack;                 /* the mapped pack, or 0; set once, before any thread but the first runs */
+    u64 pack_size;
+    wchar pack_root[PACK_PATH];     /* the folder that the pack's root stands for */
 };
 
 #define O_ACCMODE 3
@@ -162,6 +167,8 @@ static void *zero(void *p, u64 n) { u8 *b = p; while (n--) *b++ = 0; return p; }
 __attribute__((used)) void *memset(void *p, int c, u64 n) { u8 *b = p; while (n--) *b++ = (u8)c; return p; }
 __attribute__((used)) void *memcpy(void *d, const void *s, u64 n) { u8 *a = d; const u8 *b = s; while (n--) *a++ = *b++; return d; }
 
+static void pack_load(void **iat, struct state *st);
+
 static struct state *init(void **iat, u64 *cell) {
     struct state *st = CALL(fn_VirtualAlloc, VirtualAlloc)(0, sizeof(struct state), 0x3000, 4);
     if (!st) return 0;
@@ -177,6 +184,7 @@ static struct state *init(void **iat, u64 *cell) {
     CALL(fn_SetConsoleCP, SetConsoleOutputCP)(65001);   /* UTF-8 on the console */
     CALL(fn_SetConsoleCP, SetConsoleCP)(65001);
     st->iat = iat;
+    pack_load(iat, st);
     /* Two threads may both make the program's first call here: the one that comes second takes the other's. */
     u64 first = __sync_val_compare_and_swap(&cell[0], 0, (u64)st);
     if (first) { CALL(fn_VirtualFree, VirtualFree)(st, 0, 0x8000); return (struct state *)first; }
@@ -320,6 +328,143 @@ static int is_link_at(void **iat, const wchar *path) {
 }
 
 /* Opens the path in `w` as `flags` ask. Uses no state, so that opens of several threads don't wait for one another. */
+static i64 new_fd(struct state *st, HANDLE h, u32 kind, u32 flags);
+
+/* ------------------------------------------------------------------ the pack */
+/* A toolchain's files in one mapped file, so that a start asks Windows for none of them. The format, and the reader that
+   is proved, are in pack/src/lib.rt: this reads the same. RATTLE_PACK names the file, and RATTLE_PACK_ROOT the folder
+   that its root stands for. A name that the pack lacks, or has in another case, is asked of the disk as before. */
+typedef u32 (API *fn_GetEnvironmentVariableW)(const wchar *, wchar *, u32);
+typedef i32 (API *fn_GetFileSizeEx)(HANDLE, u64 *);
+typedef HANDLE (API *fn_CreateFileMappingW)(HANDLE, void *, u32, u32, u32, const wchar *);
+typedef const u8 *(API *fn_MapViewOfFile)(HANDLE, u32, u32, u32, u64);
+
+struct node { const u8 *name; u64 name_length, kind, first, length; };
+
+/* The number in `width` bytes at `at`, if the pack holds them and it is below 2^32. */
+static u64 pack_number(struct state *st, u64 at, u32 width) {
+    if (at + width > st->pack_size) return ~0ull;
+    u64 n = 0;
+    for (u32 i = width; i; i--) n = n << 8 | st->pack[at + i - 1];
+    return n >> 32 ? ~0ull : n;
+}
+
+static int pack_entry(struct state *st, u64 index, struct node *e) {
+    if (index >= st->pack_size / 32) return 0;
+    u64 at = 32 + index * 32;
+    u64 name = pack_number(st, at, 4);
+    e->name_length = pack_number(st, at + 4, 4);
+    e->kind = pack_number(st, at + 8, 8);
+    e->first = pack_number(st, at + 16, 8);
+    e->length = pack_number(st, at + 24, 8);
+    if (name == ~0ull || e->name_length == ~0ull || e->kind > 1 || e->first == ~0ull || e->length == ~0ull) return 0;
+    if (name + e->name_length > st->pack_size || (e->kind == 0 && e->first + e->length > st->pack_size)) return 0;
+    e->name = st->pack + name;
+    return 1;
+}
+
+/* The child of this folder with exactly this name, or -1. */
+static i64 pack_child(struct state *st, u64 folder, const u8 *name, u64 n) {
+    struct node f, c;
+    if (!pack_entry(st, folder, &f) || f.kind != 1) return -1;
+    for (u64 i = f.first; i < f.first + f.length && pack_entry(st, i, &c); i++) {
+        if (c.name_length != n) continue;
+        u64 k = 0;
+        while (k < n && c.name[k] == name[k]) k++;
+        if (k == n) return (i64)i;
+    }
+    return -1;
+}
+
+/* The next part of a path, as written. */
+static int next_part(const wchar **at, const wchar **from, u64 *n) {
+    const wchar *p = *at;
+    while (*p == '\\' || *p == '/') p++;
+    if (!*p) return 0;
+    *from = p;
+    while (*p && *p != '\\' && *p != '/') p++;
+    *n = (u64)(p - *from);
+    *at = p;
+    return 1;
+}
+
+static const wchar *unverbatim(const wchar *w) {
+    return w[0] == '\\' && w[1] == '\\' && w[2] == '?' && w[3] == '\\' ? w + 4 : w;
+}
+
+/* The entry that `w` names, part by part and byte for byte, or -1. `w` is full, or from the current folder. */
+static i64 pack_find(void **iat, struct state *st, const wchar *w) {
+    if (!st->pack) return -1;
+    wchar cwd[PACK_PATH];
+    w = unverbatim(w);
+    const wchar *at = w, *then = 0;
+    if (w[0] == '\\' && w[1] == '\\') return -1;
+    if (!(w[0] && w[1] == ':')) {
+        u32 n = CALL(fn_GetCurrentDirectoryW, GetCurrentDirectoryW)(PACK_PATH, cwd);
+        if (!n || n >= PACK_PATH) return -1;
+        at = unverbatim(cwd);
+        if (w[0] == '\\') ((wchar *)at)[2] = 0;          /* from the root of the current drive */
+        then = w;
+    }
+    const wchar *root = st->pack_root, *from, *part;
+    i64 node = 0;
+    u64 n, m;
+    int in_root = 1;
+    for (;;) {
+        if (!next_part(&at, &from, &n)) {
+            if (!then) break;
+            at = then;
+            then = 0;
+            continue;
+        }
+        if (n == 1 && from[0] == '.') continue;
+        if (n == 2 && from[0] == '.' && from[1] == '.') return -1;
+        if (in_root) {
+            if (next_part(&root, &part, &m)) {
+                if (m != n) return -1;
+                for (u64 i = 0; i < n; i++) if (part[i] != from[i]) return -1;
+                continue;
+            }
+            in_root = 0;
+        }
+        u8 name[768];
+        i32 size = CALL(fn_WideCharToMultiByte, WideCharToMultiByte)(65001, 0, from, (i32)n, (char *)name, sizeof name, 0, 0);
+        if (size <= 0 || (node = pack_child(st, (u64)node, name, (u64)size)) < 0) return -1;
+    }
+    if (in_root && next_part(&root, &part, &m)) return -1;
+    return node;
+}
+
+/* Maps the pack that the environment names, if it does. */
+static void pack_load(void **iat, struct state *st) {
+    HANDLE kernel = CALL(fn_LoadLibraryA, LoadLibraryA)("kernel32.dll");
+#define OF_KERNEL(name) fn_##name name = (fn_##name)CALL(fn_GetProcAddress, GetProcAddress)(kernel, #name)
+    OF_KERNEL(GetEnvironmentVariableW);
+    OF_KERNEL(GetFileSizeEx);
+    OF_KERNEL(CreateFileMappingW);
+    OF_KERNEL(MapViewOfFile);
+#undef OF_KERNEL
+    if (!GetEnvironmentVariableW || !GetFileSizeEx || !CreateFileMappingW || !MapViewOfFile) return;
+    wchar file[PACK_PATH], root[PACK_PATH];
+    u32 f = GetEnvironmentVariableW(L"RATTLE_PACK", file, PACK_PATH);
+    u32 r = GetEnvironmentVariableW(L"RATTLE_PACK_ROOT", root, PACK_PATH);
+    if (!f || f >= PACK_PATH || !r || r >= PACK_PATH) return;
+    const wchar *from = unverbatim(root);
+    for (u32 i = 0; (st->pack_root[i] = from[i]) != 0; i++) {}
+    HANDLE h = CALL(fn_CreateFileW, CreateFileW)(file, GENERIC_READ, 1 | 4, 0, 3, 0, 0);
+    if (h == INVALID_HANDLE) return;
+    u64 size = 0;
+    HANDLE mapping = GetFileSizeEx(h, &size) ? CreateFileMappingW(h, 0, 2, 0, 0, 0) : 0;
+    CALL(fn_CloseHandle, CloseHandle)(h);
+    if (!mapping) return;
+    const u8 *view = MapViewOfFile(mapping, 4, 0, 0, 0);
+    CALL(fn_CloseHandle, CloseHandle)(mapping);
+    if (!view || size < 32) return;
+    for (u32 i = 0; i < 8; i++) if (view[i] != (u8)"RTPACK1"[i]) return;
+    st->pack_size = size;
+    st->pack = view;
+}
+
 static i64 open_path(void **iat, const wchar *w, u64 flags, HANDLE *out, int *out_dir) {
     u32 attributes = 0xffffffffu;
     int exists = 0, is_dir = 0;
@@ -386,6 +531,31 @@ static i64 keep_open(void **iat, struct state *st, HANDLE h, int is_dir, u64 fla
     return fd;
 }
 
+/* Opens what the pack has under `w`, or says NOT_MINE: then the disk is asked. A file of the pack is read where it is
+   mapped, and no open for writing reaches it. The caller holds `lock` for itself alone. */
+static i64 pack_open(void **iat, struct state *st, const wchar *w, i64 len, u64 flags) {
+    i64 node = pack_find(iat, st, w);
+    struct node e;
+    if (node < 0 || !pack_entry(st, (u64)node, &e)) return NOT_MINE;
+    if ((flags & O_CREAT) && (flags & O_EXCL)) return -EEXIST;
+    if ((flags & O_ACCMODE) != 0 || (flags & O_TRUNC)) return e.kind ? -EISDIR : -EROFS;
+    if (e.kind == 0) {
+        if (flags & O_DIRECTORY) return -ENOTDIR;
+        i64 fd = new_fd(st, 0, K_MEMORY, (u32)flags);
+        if (fd >= 0) {
+            st->fds[fd].dir = (u8 *)st->pack + e.first;
+            st->fds[fd].dir_used = (u32)e.length;
+            st->fds[fd].datagrams = 1;                    /* mapped: not to be freed */
+        }
+        return fd;
+    }
+    /* A folder: its names in the pack, then those that a step wrote into the folder of the disk, if there is one. */
+    HANDLE h = CALL(fn_CreateFileW, CreateFileW)(w, GENERIC_READ, FILE_SHARE_ALL, 0, 3, FILE_FLAG_BACKUP_SEMANTICS, 0);
+    i64 fd = keep_open(iat, st, h == INVALID_HANDLE ? 0 : h, 1, flags, w, len);
+    if (fd >= 0) st->fds[fd].datagrams = (u32)node + 1;
+    return fd;
+}
+
 /* The whole of an open, for a caller that holds `lock` for itself alone. */
 static i64 do_open(void **iat, struct state *st, i64 dirfd, const char *path, u64 flags) {
     i64 error;
@@ -396,7 +566,9 @@ static i64 do_open(void **iat, struct state *st, i64 dirfd, const char *path, u6
     if (len < 0) return len;
     HANDLE h;
     int is_dir;
-    i64 r = open_path(iat, w, flags, &h, &is_dir);
+    i64 r = pack_open(iat, st, w, len, flags);
+    if (r != NOT_MINE) return r;
+    r = open_path(iat, w, flags, &h, &is_dir);
     return r < 0 ? r : keep_open(iat, st, h, is_dir, flags, w, len);
 }
 
@@ -411,10 +583,18 @@ static i64 do_close(void **iat, struct state *st, i64 fd) {
     CALL(fn_SRWLock, AcquireSRWLockExclusive)(held);      /* until no other thread reads through it */
     if (f->kind == K_SOCKET) close_socket(st, f->handle);
     else if (fd > 2 && f->handle) CALL(fn_CloseHandle, CloseHandle)(f->handle);
-    if (f->dir) CALL(fn_VirtualFree, VirtualFree)(f->dir, 0, 0x8000);
+    if (f->dir && !(f->kind == K_MEMORY && f->datagrams)) CALL(fn_VirtualFree, VirtualFree)(f->dir, 0, 0x8000);
     zero(f, sizeof *f);
     CALL(fn_SRWLock, ReleaseSRWLockExclusive)(held);
     return 0;
+}
+
+/* lseek in a file of the pack, whose position is kept here: it has no handle. */
+static i64 seek_packed(struct fd *f, i64 offset, i64 whence) {
+    i64 from = whence == 1 ? (i64)f->dir_at : whence == 2 ? (i64)f->dir_used : 0;
+    if (whence < 0 || whence > 2 || offset < -from || offset > 0xffffffffll - from) return -EINVAL;
+    f->dir_at = (u32)(from + offset);
+    return from + offset;
 }
 
 static i64 do_read(void **iat, struct fd *f, u8 *buf, u64 len, i64 offset) {
@@ -539,6 +719,15 @@ struct meta { u64 dev, ino, nlink, size, atime, mtime, ctime, btime; u32 mode; }
 
 static i64 meta_of(void **iat, struct fd *f, struct meta *m) {
     zero(m, sizeof *m);
+    if (f->datagrams && (f->kind == K_MEMORY || f->kind == K_DIR)) {    /* of the pack */
+        m->dev = 0x5041434b;
+        m->nlink = 1;
+        m->atime = m->mtime = m->ctime = m->btime = UNIX_EPOCH;
+        m->ino = f->kind == K_DIR ? f->datagrams : (u64)f->dir;
+        m->mode = f->kind == K_DIR ? 0040755 : 0100644;
+        m->size = f->kind == K_DIR ? 0 : f->dir_used;
+        return 0;
+    }
     if (f->kind != K_FILE && f->kind != K_DIR) {
         m->mode = f->kind == K_CONSOLE || f->kind == K_NULL ? 0020620 : f->kind == K_SOCKET ? 0140777
                 : f->kind == K_MEMORY ? 0100444 : 0010600;
@@ -604,7 +793,24 @@ static void fill_statx(u8 *out, struct meta *m) {
 }
 
 /* Metadata of the path in `w`. Uses no state. */
-static i64 meta_path(void **iat, const wchar *w, u64 flags, struct meta *m) {
+/* What stat says of an entry of the pack. A file's number is where its bytes are, as of its open file. */
+static void pack_meta(struct state *st, u64 node, const struct node *e, struct meta *m) {
+    zero(m, sizeof *m);
+    m->dev = 0x5041434b;
+    m->nlink = 1;
+    m->atime = m->mtime = m->ctime = m->btime = UNIX_EPOCH;
+    m->ino = e->kind ? node + 1 : (u64)(st->pack + e->first);
+    m->mode = e->kind ? 0040755 : 0100644;
+    m->size = e->kind ? 0 : e->length;
+}
+
+static i64 meta_path(void **iat, struct state *st, const wchar *w, u64 flags, struct meta *m) {
+    i64 node = pack_find(iat, st, w);
+    struct node e;
+    if (node >= 0 && pack_entry(st, (u64)node, &e)) {
+        pack_meta(st, (u64)node, &e, m);
+        return 0;
+    }
     int may_be_link = (flags & 0x100) && is_link_at(iat, w);   /* AT_SYMLINK_NOFOLLOW */
     HANDLE h = CALL(fn_CreateFileW, CreateFileW)(w, FILE_READ_ATTRIBUTES, FILE_SHARE_ALL, 0, 3,
                                                  FILE_FLAG_BACKUP_SEMANTICS | (may_be_link ? FILE_FLAG_OPEN_REPARSE_POINT : 0), 0);
@@ -631,7 +837,7 @@ static i64 meta_at(void **iat, struct state *st, i64 dirfd, const char *path, u6
     if (error) return error;
     i64 len = win_path(iat, path, base, st->path_a);
     if (len < 0) return len;
-    return meta_path(iat, st->path_a, flags, m);
+    return meta_path(iat, st, st->path_a, flags, m);
 }
 
 typedef i32 (API *fn_SetFileInformationByHandle)(HANDLE, i32, const void *, u32);
@@ -700,9 +906,27 @@ static i64 change_attributes(void **iat, HANDLE h, const i64 *times, u32 mode) {
 
 /* ------------------------------------------------------------------ directories */
 /* getdents64 from FILE_ID_BOTH_DIR_INFO (class 10). Entries that don't fit stay for the next call. */
-static i64 do_getdents(void **iat, struct fd *f, u8 *out, u64 size) {
+static i64 do_getdents(void **iat, struct state *st, struct fd *f, u8 *out, u64 size) {
     if (f->kind != K_DIR || !f->dir) return -ENOTDIR;
     u64 put = 0;
+    if (f->datagrams) {                                 /* a folder of the pack: its names come first */
+        struct node folder, c;
+        if (!pack_entry(st, f->datagrams - 1, &folder)) return -EIO;
+        while (f->packed < folder.length && pack_entry(st, folder.first + f->packed, &c)) {
+            u64 n = c.name_length, reclen = (19 + n + 1 + 7) & ~7ull;
+            if (put + reclen > size) return put ? (i64)put : -EINVAL;
+            u8 *d = out + put;
+            zero(d, reclen);
+            wr64(d, folder.first + f->packed + 1);
+            wr64(d + 8, put + reclen);
+            wr16(d + 16, (u32)reclen);
+            d[18] = c.kind ? 4 : 8;                     /* DT_DIR, DT_REG */
+            for (u64 i = 0; i < n; i++) d[19 + i] = c.name[i];
+            put += reclen;
+            f->packed++;
+        }
+        if (put || !f->handle) return (i64)put;
+    }
     for (;;) {
         if (f->dir_at >= f->dir_used) {
             if (f->dir_done) break;
@@ -727,6 +951,11 @@ static i64 do_getdents(void **iat, struct fd *f, u8 *out, u64 size) {
         i32 n = CALL(fn_WideCharToMultiByte, WideCharToMultiByte)(65001, 0, name, (i32)(name_bytes / 2),
                                                                   utf8, sizeof utf8 - 1, 0, 0);
         if (n < 0) n = 0;
+        if (f->datagrams && pack_child(st, f->datagrams - 1, (const u8 *)utf8, (u64)n) >= 0) {   /* given already */
+            if (next == 0) f->dir_at = f->dir_used;
+            else f->dir_at += next;
+            continue;
+        }
         u64 reclen = (19 + (u64)n + 1 + 7) & ~7ull;
         if (put + reclen > size) {
             if (put == 0) return -EINVAL;
@@ -1388,6 +1617,16 @@ static i64 open_beside(void **iat, struct state *st, i64 dirfd, const char *path
     HANDLE h;
     int is_dir;
     i64 len = path_at(iat, st, dirfd, path, w), r = len;
+    if (len >= 0 && st->pack) {
+        CALL(fn_SRWLock, AcquireSRWLockExclusive)(&st->lock);
+        r = pack_open(iat, st, w, len, flags);
+        CALL(fn_SRWLock, ReleaseSRWLockExclusive)(&st->lock);
+        if (r != NOT_MINE) {
+            scratch_give(st, slot);
+            return r;
+        }
+        r = len;
+    }
     if (len >= 0) r = open_path(iat, w, flags, &h, &is_dir);
     if (r >= 0) {
         CALL(fn_SRWLock, AcquireSRWLockExclusive)(&st->lock);
@@ -1433,7 +1672,7 @@ static i64 stat_beside(void **iat, struct state *st, i64 dirfd, const char *path
     i64 slot = scratch_take(iat, st);
     if (slot < 0) return NOT_MINE;
     i64 len = path_at(iat, st, dirfd, path, st->scratch[slot]);
-    i64 r = len < 0 ? len : meta_path(iat, st->scratch[slot], flags, m);
+    i64 r = len < 0 ? len : meta_path(iat, st, st->scratch[slot], flags, m);
     scratch_give(st, slot);
     return r;
 }
@@ -1476,12 +1715,13 @@ static i64 file_call(void **iat, struct state *st, i64 nr, struct args *a) {
     case 17: r = A3 < 0 ? -EINVAL : do_read(iat, f, (u8 *)A1, (u64)A2, A3); break;
     case 19: r = do_vector(iat, f, (struct iovec *)A1, A2, -1, 0); break;
     case 295: case 327: r = do_vector(iat, f, (struct iovec *)A1, A2, A3 < 0 ? -1 : A3, 0); break;
-    case 217: r = do_getdents(iat, f, (u8 *)A1, (u64)A2); break;
+    case 217: r = do_getdents(iat, st, f, (u8 *)A1, (u64)A2); break;
     case 5:                                             /* fstat */
         if ((r = meta_of(iat, f, &m)) == 0) fill_stat((u8 *)A1, &m);
         break;
     default:                                            /* lseek */
         if (f->kind == K_NULL) r = 0;
+        else if (f->kind == K_MEMORY && f->datagrams) r = seek_packed(f, A1, A2);
         else if (f->kind != K_FILE) r = -ESPIPE;
         else {
             i64 to = 0;
@@ -1564,6 +1804,7 @@ static i64 call_locked(void **iat, struct state *st, i64 nr, struct args *a) {
     case 8: {                                           /* lseek */
         if (!(f = fd_of(st, A0))) return -EBADF;
         if (f->kind == K_NULL) return 0;
+        if (f->kind == K_MEMORY && f->datagrams) return seek_packed(f, A1, A2);
         if (f->kind != K_FILE) return -ESPIPE;
         i64 to = 0;
         if (!CALL(fn_SetFilePointerEx, SetFilePointerEx)(f->handle, A1, &to, (u32)A2))
@@ -1589,7 +1830,7 @@ static i64 call_locked(void **iat, struct state *st, i64 nr, struct args *a) {
         return 0;
     case 217:                                           /* getdents64 */
         if (!(f = fd_of(st, A0))) return -EBADF;
-        return do_getdents(iat, f, (u8 *)A1, (u64)A2);
+        return do_getdents(iat, st, f, (u8 *)A1, (u64)A2);
     case 79: {                                          /* getcwd */
         u32 n = CALL(fn_GetCurrentDirectoryW, GetCurrentDirectoryW)(PATH_UNITS, st->path_a);
         if (n == 0 || n >= PATH_UNITS) return -ERANGE;
@@ -1670,6 +1911,7 @@ static i64 call_locked(void **iat, struct state *st, i64 nr, struct args *a) {
         const wchar *base = nr == 21 ? 0 : dir_base(st, A0, &error);
         if (nr != 21 && error) return error;
         if ((r = win_path(iat, (const char *)(nr == 21 ? A0 : A1), base, st->path_a)) < 0) return r;
+        if (pack_find(iat, st, st->path_a) >= 0) return (u64)(nr == 21 ? A1 : A2) & 2 ? -EROFS : 0;
         u32 attributes = CALL(fn_GetFileAttributesW, GetFileAttributesW)(st->path_a);
         if (attributes == 0xffffffffu) return errno_of(CALL(fn_GetLastError, GetLastError)());
         u64 mode = (u64)(nr == 21 ? A1 : A2);

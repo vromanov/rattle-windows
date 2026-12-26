@@ -185,6 +185,148 @@ static int __stdcall mixed(double a, int b, double c, long long d, int e) { retu
 
 #include "fuzz.h"
 static int old_wanted; static unsigned fuzz_count; static uint64_t fuzz_seed;
+/* The pack. `harness pack DIR` writes a pack of the folder DIR\external and, beside it, what a step leaves on the disk:
+   then every call below goes through a process that was given the pack. */
+static const char *pack_dir;
+
+static void disk_file(const char *name, const char *text) {
+    char path[600];
+    snprintf(path, sizeof path, "%s\\%s", pack_dir, name);
+    for (char *p = path + strlen(pack_dir) + 1; *p; p++)
+        if (*p == '\\') { *p = 0; CreateDirectoryA(path, 0); *p = '\\'; }
+    FILE *f = fopen(path, "wb");
+    if (!f) { printf("FAIL cannot write %s\n", path); ExitProcess(8); }
+    fputs(text, f); fclose(f);
+}
+
+static void make_pack(void) {
+    /* name, is a folder, first child or (for a file) its text, number of children */
+    static const struct { const char *name; int folder, first, count; const char *text; } all[] = {
+        {"", 1, 1, 1}, {"a", 1, 2, 4},
+        {".hidden", 0, 0, 0, "h"}, {"Lib.antt", 0, 0, 0, "packed text"}, {"b", 1, 6, 1}, {"empty", 0, 0, 0, ""},
+        {"C.oantt", 0, 0, 0, "0123456789"},
+    };
+    enum { N = sizeof all / sizeof all[0] };
+    static unsigned char out[1024];
+    uint64_t names = 32 + 32 * N, at = names;
+    uint32_t name_at[N];
+    for (int i = 0; i < N; i++) { name_at[i] = (uint32_t)at; memcpy(out + at, all[i].name, strlen(all[i].name)); at += strlen(all[i].name); }
+    for (int i = 0; i < N; i++) {
+        uint32_t length = (uint32_t)strlen(all[i].name);
+        uint64_t kind = all[i].folder, first = all[i].first, count = all[i].count;
+        if (!all[i].folder) { at = (at + 7) & ~7ull; first = at; count = strlen(all[i].text); memcpy(out + at, all[i].text, count); at += count; }
+        unsigned char *e = out + 32 + 32 * i;
+        memcpy(e, &name_at[i], 4); memcpy(e + 4, &length, 4); memcpy(e + 8, &kind, 8); memcpy(e + 16, &first, 8); memcpy(e + 24, &count, 8);
+    }
+    uint64_t n = N;
+    memcpy(out, "RTPACK1", 8); memcpy(out + 8, &n, 8); memcpy(out + 16, &names, 8); memcpy(out + 24, &at, 8);
+    char path[600];
+    CreateDirectoryA(pack_dir, 0);
+    snprintf(path, sizeof path, "%s\\pack.bin", pack_dir);
+    FILE *f = fopen(path, "wb");
+    if (!f) { printf("FAIL cannot write %s\n", path); ExitProcess(8); }
+    fwrite(out, 1, at, f); fclose(f);
+    /* what a step wrote, and one file of a name that the pack has */
+    disk_file("external\\a\\written\\w.txt", "written");
+    disk_file("external\\a\\Lib.antt", "what the disk says");
+    disk_file("external\\a\\b\\new.txt", "new");
+    wchar_t wide[600];
+    MultiByteToWideChar(65001, 0, path, -1, wide, 600);
+    SetEnvironmentVariableW(L"RATTLE_PACK", wide);
+    snprintf(path, sizeof path, "%s\\external", pack_dir);
+    MultiByteToWideChar(65001, 0, path, -1, wide, 600);
+    SetEnvironmentVariableW(L"RATTLE_PACK_ROOT", wide);
+}
+
+/* The names of the folder, sorted, each with `/` after a folder, joined by spaces; `.` and `..` left out. */
+static void listing(const char *path, char *out, size_t size, long long chunk) {
+    static char found[64][300];
+    int count = 0;
+    char d[4096];
+    long long dir = SYS(257, -100, path, 0x10000, 0, 0, 0), n;
+    out[0] = 0;
+    if (dir < 0) { snprintf(out, size, "open %lld", dir); return; }
+    while ((n = SYS(217, dir, d, chunk, 0, 0, 0)) > 0)
+        for (long long at = 0; at < n; at += *(unsigned short *)(d + at + 16)) {
+            const char *name = d + at + 19;
+            if (strcmp(name, ".") && strcmp(name, "..") && count < 64)
+                snprintf(found[count++], 300, "%s%s", name, d[at + 18] == 4 ? "/" : "");
+        }
+    if (n < 0) snprintf(out, size, "read %lld", n);
+    SYS(3, dir, 0, 0, 0, 0, 0);
+    qsort(found, count, 300, (int (*)(const void *, const void *))strcmp);
+    for (int i = 0; i < count; i++) { strncat(out, i ? " " : "", size - strlen(out) - 1); strncat(out, found[i], size - strlen(out) - 1); }
+}
+
+static int pack_tests(void) {
+    make_pack();
+    char root[600], path[700], text[64] = {0}, st[144];
+    snprintf(root, sizeof root, "%s/external", pack_dir);
+    for (char *p = root; *p; p++) if (*p == '\\') *p = '/';
+#define BELOW(name) (snprintf(path, sizeof path, "%s/%s", root, name), path)
+
+    long long fd = SYS(257, -100, BELOW("a/Lib.antt"), 0, 0, 0, 0);
+    long long n = SYS(0, fd, text, sizeof text, 0, 0, 0);
+    CHECK(fd >= 3 && n == 11 && !memcmp(text, "packed text", 11), "pack: the pack's bytes, not the disk's (%lld, %lld)", fd, n);
+    CHECK(SYS(0, fd, text, sizeof text, 0, 0, 0) == 0, "pack: then the end");
+    CHECK(SYS(8, fd, 0, 2, 0, 0, 0) == 11 && SYS(8, fd, 7, 0, 0, 0, 0) == 7, "pack: lseek");
+    n = SYS(0, fd, text, sizeof text, 0, 0, 0);
+    CHECK(n == 4 && !memcmp(text, "text", 4), "pack: read after lseek");
+    n = SYS(17, fd, text, 4, 7, 0, 0);
+    CHECK(n == 4 && !memcmp(text, "text", 4) && SYS(17, fd, text, 4, 99, 0, 0) == 0, "pack: pread");
+    CHECK(SYS(1, fd, "x", 1, 0, 0, 0) < 0, "pack: no write through a descriptor");
+    CHECK(SYS(5, fd, st, 0, 0, 0, 0) == 0 && *(long long *)(st + 48) == 11 && (*(unsigned *)(st + 24) & 0170000) == 0100000
+          && *(uint64_t *)st == 0x5041434b, "pack: fstat");
+    unsigned long long number = *(uint64_t *)(st + 8);
+    CHECK(SYS(262, -100, path, st, 0, 0, 0) == 0 && *(long long *)(st + 48) == 11 && *(uint64_t *)(st + 8) == number,
+          "pack: stat names the same file");
+    CHECK(SYS(3, fd, 0, 0, 0, 0, 0) == 0, "pack: close");
+    CHECK(SYS(262, -100, BELOW("a/b/C.oantt"), st, 0, 0, 0) == 0 && *(long long *)(st + 48) == 10 && *(uint64_t *)(st + 8) != number,
+          "pack: another file has another number");
+    CHECK(SYS(262, -100, BELOW("a/b"), st, 0, 0, 0) == 0 && (*(unsigned *)(st + 24) & 0170000) == 0040000, "pack: stat of a folder");
+
+    /* names that no file of the disk has in any case: the pack alone could answer them, and doesn't */
+    static const char *wrong[] = {"a/b/c.oantt", "a/.HIDDEN", "a/Empty.", "a/empty ", "a/b/C.oantt/x", "a/none"};
+    for (int i = 0; i < 6; i++) {
+        long long r = SYS(257, -100, BELOW(wrong[i]), 0, 0, 0, 0);
+        if (i < 2) CHECK(r != 0 && SYS(262, -100, path, st, 0, 0, 0) == 0 ? *(uint64_t *)st != 0x5041434b : 1,
+                         "pack: %s is not of the pack (%lld)", wrong[i], r);
+        else CHECK(r < 0, "pack: %s is not found (%lld)", wrong[i], r);
+        if (r >= 0) SYS(3, r, 0, 0, 0, 0, 0);
+    }
+
+    CHECK(SYS(257, -100, BELOW("a/Lib.antt"), 0x241, 0644, 0, 0) == -30, "pack: no truncating open");
+    CHECK(SYS(257, -100, path, 1, 0, 0, 0) == -30 && SYS(257, -100, path, 2, 0, 0, 0) == -30, "pack: no open for writing");
+    CHECK(SYS(257, -100, path, 0xc1, 0644, 0, 0) == -17, "pack: a file that is there is not made");
+    CHECK(SYS(21, path, 4, 0, 0, 0, 0) == 0 && SYS(21, path, 2, 0, 0, 0, 0) == -30, "pack: access");
+
+    char all[2000];
+    listing(BELOW("a"), all, sizeof all, 4096);
+    CHECK(!strcmp(all, ".hidden Lib.antt b/ empty written/"), "pack: a listing has each name once: %s", all);
+    listing(path, all, sizeof all, 40);
+    CHECK(!strcmp(all, ".hidden Lib.antt b/ empty written/"), "pack: the same, a name at a time: %s", all);
+    listing(BELOW("a/b"), all, sizeof all, 4096);
+    CHECK(!strcmp(all, "C.oantt new.txt"), "pack: pack and disk in one folder: %s", all);
+    listing(BELOW("a/written"), all, sizeof all, 4096);
+    CHECK(!strcmp(all, "w.txt"), "pack: a folder of the disk alone: %s", all);
+
+    long long folder = SYS(257, -100, BELOW("a"), 0x10000, 0, 0, 0);
+    fd = SYS(257, folder, "b/C.oantt", 0, 0, 0, 0);
+    n = SYS(0, fd, text, sizeof text, 0, 0, 0);
+    CHECK(folder >= 3 && n == 10 && !memcmp(text, "0123456789", 10), "pack: openat below a folder of the pack");
+    CHECK(SYS(262, folder, "Lib.antt", st, 0, 0, 0) == 0 && *(long long *)(st + 48) == 11, "pack: fstatat below a folder");
+    SYS(3, fd, 0, 0, 0, 0, 0); SYS(3, folder, 0, 0, 0, 0, 0);
+
+    fd = SYS(257, -100, BELOW("a/written/out.txt"), 0x241, 0644, 0, 0);
+    n = SYS(1, fd, "made", 4, 0, 0, 0);
+    SYS(3, fd, 0, 0, 0, 0, 0);
+    fd = SYS(257, -100, path, 0, 0, 0, 0);
+    CHECK(n == 4 && SYS(0, fd, text, sizeof text, 0, 0, 0) == 4 && !memcmp(text, "made", 4), "pack: what is written is read back");
+    SYS(3, fd, 0, 0, 0, 0, 0);
+#undef BELOW
+    printf("%s: %d failures\n", "pack", failures);
+    return failures;
+}
 static DWORD WINAPI tests(void *unused) {
     AddVectoredExceptionHandler(1, on_fault);
     make_iat();
@@ -192,6 +334,7 @@ static DWORD WINAPI tests(void *unused) {
     memcpy(disp, DISPATCH, sizeof DISPATCH);
     set_windows_stack();
     if (fuzz_count) ExitProcess(fuzz(fuzz_seed, fuzz_count));
+    if (pack_dir) ExitProcess(pack_tests());
 
     /* Letters typed at a console, read in pieces that cut them. */
     if (!GetConsoleWindow() && !AllocConsole()) printf("no console\n");
@@ -570,6 +713,7 @@ static DWORD WINAPI tests(void *unused) {
 int main(int argc, char **argv) {
     old_wanted = argc > 1 && !strcmp(argv[1], "old");
     if (argc > 3 && !strcmp(argv[1], "fuzz")) { fuzz_seed = strtoull(argv[2], 0, 10); fuzz_count = strtoul(argv[3], 0, 10); }
+    if (argc > 2 && !strcmp(argv[1], "pack")) pack_dir = argv[2];
     HANDLE t = CreateThread(0, 4 << 20, tests, 0, 0, 0);   /* commits 4 MiB */
     WaitForSingleObject(t, INFINITE);
     return 3;
