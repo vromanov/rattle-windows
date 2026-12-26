@@ -110,9 +110,34 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+// Windows itself, not the stand-in libc: its `mmap` allocates, and here a lock of the allocator is held.
+#[cfg(not(windows))]
 unsafe extern "C" {
     fn mmap(at: *mut u8, length: usize, protection: i32, flags: i32, file: i32, offset: i64) -> *mut u8;
     fn madvise(at: *mut u8, length: usize, advice: i32) -> i32;
+}
+
+#[cfg(windows)]
+unsafe extern "system" {
+    fn VirtualAlloc(at: *mut u8, length: usize, kind: u32, protection: u32) -> *mut u8;
+}
+
+/// Address space alone: each span is committed as it is cut off, so that what Windows has promised stays close to what is
+/// in use.
+#[cfg(windows)]
+unsafe fn mmap(_at: *mut u8, length: usize, _protection: i32, _flags: i32, _file: i32, _offset: i64) -> *mut u8 {
+    const RESERVE: u32 = 0x2000;
+    const NO_ACCESS: u32 = 1;
+    let made = unsafe { VirtualAlloc(std::ptr::null_mut(), length, RESERVE, NO_ACCESS) };
+    if made.is_null() { std::ptr::without_provenance_mut(usize::MAX) } else { made }
+}
+
+/// The content of the pages is not needed. They stay committed, so that they can be written again at once.
+#[cfg(windows)]
+unsafe fn madvise(at: *mut u8, length: usize, _advice: i32) -> i32 {
+    const RESET: u32 = 0x8_0000;
+    const PAGE_READWRITE: u32 = 4;
+    if unsafe { VirtualAlloc(at, length, RESET, PAGE_READWRITE) }.is_null() { -1 } else { 0 }
 }
 
 const READ_WRITE: i32 = 3;
@@ -144,6 +169,11 @@ impl Pool {
         }
 
         let span = self.fresh;
+        // Windows refuses here when it has no more memory to promise: the caller gets null, which ends the run.
+        #[cfg(windows)]
+        if unsafe { VirtualAlloc(span, size, 0x1000 /* commit */, 4 /* read and write */) }.is_null() {
+            return null_mut();
+        }
         self.fresh = span.wrapping_add(size);
         self.left -= size;
         span
