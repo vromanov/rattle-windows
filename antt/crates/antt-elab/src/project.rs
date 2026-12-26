@@ -237,7 +237,52 @@ pub(crate) type Look<'a> = dyn FnMut(&Path) -> Option<std::fs::FileType> + 'a;
 
 /// What stands at `p`; a link there is not followed.
 pub(crate) fn what_is_at(p: &Path) -> Option<std::fs::FileType> {
+    spelled_itself(p).ok()?;
     p.symlink_metadata().ok().map(|it| it.file_type())
+}
+
+// Windows also takes other spellings of a name (another case, a dot or a space at the end, a short name, a stream), which
+// Linux refuses. So on Windows a path is taken only if the disk has each of its names as written here. What a user typed
+// has been respelled where it came in ([`as_typed`]), so that every name here is one that a file of the project wrote, or
+// that the disk or antt gave.
+
+/// `Err`, as Linux would say it, unless the disk spells `p` and the links on the way as they are written.
+#[cfg(windows)]
+pub(crate) fn spelled(p: &Path) -> std::io::Result<()> {
+    libc::spelled::check(Path::new(""), p)
+}
+
+/// [`spelled`] of what stands at `p`: a link there is not followed.
+#[cfg(windows)]
+fn spelled_itself(p: &Path) -> std::io::Result<()> {
+    libc::spelled::check_itself(Path::new(""), p)
+}
+
+/// `p`, which a user typed, as the disk spells it.
+#[cfg(windows)]
+fn as_typed(p: &Path) -> PathBuf {
+    libc::spelled::as_on_disk(p)
+}
+
+#[cfg(not(windows))]
+pub(crate) fn spelled(_: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn spelled_itself(_: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn as_typed(p: &Path) -> PathBuf {
+    p.to_path_buf()
+}
+
+/// The text of the source file at `path`, under its own name.
+pub(crate) fn read_text(path: &Path) -> std::io::Result<String> {
+    spelled(path)?;
+    std::fs::read_to_string(path)
 }
 
 /// What a check goes by at a path: what stands there, of a folder only whether it is a link; and whether a link leads to a file.
@@ -436,13 +481,15 @@ fn project_file_above(folder: &Path) -> Option<PathBuf> {
     (folder.ancestors().filter(stays_below))
         .map(|above| above.join(PROJECT_FILE))
         .find(|candidate| {
-            !(candidate.symlink_metadata()).is_err_and(|e| nothing_is_there(&e) || is_closed(&e))
+            !(spelled_itself(candidate).and_then(|()| candidate.symlink_metadata()))
+                .is_err_and(|e| nothing_is_there(&e) || is_closed(&e))
         })
 }
 
 /// The text of the project file at `file`. Only a regular file, or a link to one, is opened: to read a pipe of that
 /// name would wait for ever.
 fn text_of(file: &Path) -> std::io::Result<String> {
+    spelled(file)?;
     match std::fs::metadata(file)?.is_file() {
         true => std::fs::read_to_string(file),
         false => Err(std::io::Error::other("it is not a regular file")),
@@ -478,7 +525,7 @@ impl Project {
     /// cannot tell whose concern `path` is.
     pub fn locate(path: &Path) -> Result<Option<Project>, String> {
         has_a_real_path(path)?;
-        let path = &absolute(path);
+        let path = &as_typed(&absolute(path));
         let Some((file, above)) = file_for(path) else {
             return Ok(None);
         };
@@ -489,7 +536,7 @@ impl Project {
     /// `Err`: the project file that [`Project::locate`] finds for `path`, or the one above the file that `path` leads to through links, cannot be read or is refused for its own text. Mounts are not followed.
     pub(crate) fn own_file_is_read(path: &Path) -> Result<(), String> {
         has_a_real_path(path)?;
-        let found = file_for(&absolute(path)).map(|(file, _)| file);
+        let found = file_for(&as_typed(&absolute(path))).map(|(file, _)| file);
         let real = std::fs::canonicalize(path).ok();
         let above_the_real = real.and_then(|real| project_file_above(real.parent()?));
         (found.into_iter().chain(above_the_real))
@@ -502,6 +549,11 @@ impl Project {
 
     /// Reads the project file at `file`, and the files of the projects that it mounts.
     pub fn read(file: &Path) -> Result<Project, String> {
+        // (the folder is the user's to spell; the file's own name is antt's)
+        let file = match (file.parent(), file.file_name()) {
+            (Some(folder), Some(name)) => &as_typed(folder).join(name),
+            _ => file,
+        };
         Project::parse(file, &Project::text(file)?)
     }
 
@@ -816,7 +868,7 @@ impl Project {
             return Some(why);
         }
         match look(&file)? {
-            it if it.is_file() || it.is_symlink() && file.is_file() => None,
+            it if it.is_file() || it.is_symlink() && file.is_file() && spelled(&file).is_ok() => None,
             it if it.is_symlink() => Some(format!(
                 "{} is a symbolic link that leads to no file",
                 file.display()
@@ -1363,6 +1415,7 @@ mod tests {
     /// [`Project::modules_of`] says of each path what [`Project::module_of`] says of it by itself: in two libraries, in a
     /// folder and through a link to that folder, and outside every library.
     #[test]
+    #[cfg(unix)]
     fn the_modules_of_many_paths_are_those_of_each() {
         let dir = std::env::temp_dir().join(format!("antt-project-many-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

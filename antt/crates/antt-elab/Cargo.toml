@@ -31,6 +31,10 @@ antt-values = { path = "../antt-values" }
 serde_json.workspace = true
 
 # the second opinion of tools/cfg/recheck.toml
+# Windows: which file this code was loaded from, for the cache
+[target.'cfg(windows)'.dependencies]
+libc.workspace = true
+
 [target.'cfg(antt_recheck)'.dependencies]
 antt-proved = { path = "../../kernels/proved" }
 

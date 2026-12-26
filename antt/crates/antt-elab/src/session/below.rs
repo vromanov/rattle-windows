@@ -163,6 +163,20 @@ impl std::fmt::Debug for Lent {
     }
 }
 
+/// What a read of `path`, which lies below `folder`, answers. Windows also opens other spellings of a name, and says "not
+/// found" for a path that goes on through a file, where Linux says "not a directory". The readers here go by Linux: the
+/// second is a file that was met and could not be read.
+#[cfg(windows)]
+fn as_on_linux<T>(folder: &std::path::Path, path: &std::path::Path, read: std::io::Result<T>) -> std::io::Result<T> {
+    libc::spelled::check(folder, path)?;
+    read
+}
+
+#[cfg(not(windows))]
+fn as_on_linux<T>(_: &std::path::Path, _: &std::path::Path, read: std::io::Result<T>) -> std::io::Result<T> {
+    read
+}
+
 fn read_whole(archive: &dyn Archive, file: FileBelow<'_>) -> std::io::Result<Vec<u8>> {
     let (length, mut reader) = archive.open(file)?;
     let mut bytes = Vec::new();
@@ -244,7 +258,10 @@ impl Below {
     pub(crate) fn bytes(&self, file: FileBelow<'_>) -> std::io::Result<Vec<u8>> {
         match &self.archive {
             Some(archive) => read_whole(&**archive, file),
-            None => std::fs::read(file.place_in(&self.dir)),
+            None => {
+                let path = file.place_in(&self.dir);
+                as_on_linux(&self.dir, &path, std::fs::read(&path))
+            }
         }
     }
 
@@ -329,7 +346,11 @@ impl Lower {
         // (the system may let a process open only a few files, and the check needs some to read with)
         let mut room = 0..128;
         let folder = |b: &Below| {
-            let open = || (room.next()).and_then(|_| std::fs::File::open(b.dir.join(CARRIED)).ok());
+            #[cfg(unix)]
+            let held = std::fs::File::open;
+            #[cfg(windows)]
+            let held = |it: std::path::PathBuf| libc::open_folder(&it);
+            let open = || (room.next()).and_then(|_| held(b.dir.join(CARRIED)).ok());
             (b.archive.is_none() && b.is_a_steps()).then(open)
         };
         let folders = below.iter().map(folder).collect();
@@ -366,6 +387,16 @@ impl Lower {
 
     /// Whether each of `folders` is still the one at its path. A step replaces its folder by a rename ([`put_the_parts`]), and a new folder cannot take the inode of one that is held open, so
     /// one that was replaced and made again is seen. `unheld`: the answer for one that could not be held open.
+    #[cfg(windows)]
+    pub(crate) fn folders_have_stayed(&self, unheld: bool) -> bool {
+        (self.all.iter().zip(&*self.folders)).all(|(b, folder)| {
+            let now = || libc::open_folder(&b.dir.join(CARRIED)).ok().and_then(|it| libc::file_identity(&it));
+            let stayed = |open: &std::fs::File| libc::file_identity(open).is_some_and(|it| Some(it) == now());
+            (folder.iter()).all(|it| it.as_ref().map_or(unheld, stayed))
+        })
+    }
+
+    #[cfg(unix)]
     pub(crate) fn folders_have_stayed(&self, unheld: bool) -> bool {
         use std::os::unix::fs::MetadataExt as _;
         let number = |it: std::fs::Metadata| (it.dev(), it.ino());
@@ -482,7 +513,9 @@ impl Lower {
             let mut all = InFolders::default();
             for &at in &*self.with_folders {
                 let list = |folder: &std::path::Path| -> std::io::Result<Vec<_>> {
-                    let files = std::fs::read_dir(self.all[at as usize].dir.join(folder))?;
+                    let dir = &self.all[at as usize].dir;
+                    let path = dir.join(folder);
+                    let files = as_on_linux(dir, &path, std::fs::read_dir(&path))?;
                     (files.map(|it| Ok((folder.join(it?.file_name()).into(), at)))).collect()
                 };
                 let folder = std::path::Path::new(CARRIED);
@@ -541,11 +574,16 @@ pub(crate) struct ReadFrom {
 }
 
 impl ReadFrom {
+    /// [`as_on_linux`] of a read of this file: its name is antt's, the folder it lies in is the caller's.
+    fn in_its_folder<T>(&self, read: std::io::Result<T>) -> std::io::Result<T> {
+        as_on_linux(self.path.parent().unwrap_or(&self.path), &self.path, read)
+    }
+
     /// The file's bytes.
     pub(crate) fn bytes(&self) -> std::io::Result<Vec<u8>> {
         match &self.archived {
             Some((archive, name)) => read_whole(&**archive, FileBelow::Checked(name)),
-            None => std::fs::read(&self.path),
+            None => self.in_its_folder(std::fs::read(&self.path)),
         }
     }
 
@@ -555,7 +593,7 @@ impl ReadFrom {
             Some((archive, name)) => {
                 crate::artifact::head_of(archive.open(FileBelow::Checked(name))?.1)
             }
-            None => crate::artifact::read_head(&self.path),
+            None => self.in_its_folder(crate::artifact::read_head(&self.path)),
         }
     }
 
@@ -577,7 +615,7 @@ impl ReadFrom {
                 file.ok()?.read_exact(&mut piece).ok()?;
             }
             None => {
-                let mut file = std::fs::File::open(&self.path).ok()?;
+                let mut file = self.in_its_folder(std::fs::File::open(&self.path)).ok()?;
                 file.seek(std::io::SeekFrom::Start(from)).ok()?;
                 file.read_exact(&mut piece).ok()?;
             }
@@ -611,7 +649,9 @@ impl ReadFrom {
     pub(crate) fn length(&self) -> std::io::Result<Option<u64>> {
         match &self.archived {
             Some((archive, name)) => Ok(Some(archive.open(FileBelow::Checked(name))?.0)),
-            None => std::fs::metadata(&self.path).map(|met| met.is_file().then_some(met.len())),
+            None => self
+                .in_its_folder(std::fs::metadata(&self.path))
+                .map(|met| met.is_file().then_some(met.len())),
         }
     }
 
@@ -851,7 +891,10 @@ impl Stated {
         let file = FileBelow::Rests(name);
         let looked_for = |b: &Below| match &b.archive {
             Some(archive) => archive.open(file).map(|_| ()),
-            None => std::fs::metadata(file.place_in(&b.dir)).map(|_| ()),
+            None => {
+                let path = file.place_in(&b.dir);
+                as_on_linux(&b.dir, &path, std::fs::metadata(&path).map(|_| ()))
+            }
         };
         let absent = |e: std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
         (below.stating(name)).any(|b| !looked_for(b).is_err_and(absent))
@@ -1019,7 +1062,10 @@ pub(crate) fn lines_not_pub(b: &Below, name: &str) -> Option<u64> {
     let file = FileBelow::Part(name);
     let reader: Box<dyn std::io::Read> = match &b.archive {
         Some(archive) => archive.open(file).ok()?.1,
-        None => Box::new(std::fs::File::open(file.place_in(&b.dir)).ok()?),
+        None => {
+            let path = file.place_in(&b.dir);
+            Box::new(as_on_linux(&b.dir, &path, std::fs::File::open(&path)).ok()?)
+        }
     };
     let head = crate::artifact::head_of(reader).ok()?;
     crate::artifact::has_its_sum(&head).then_some(())?;
@@ -1041,7 +1087,8 @@ pub(crate) fn files_in(
     };
     let short = files(folder)?.filter_map(|p| Some((p.file_stem()?.to_str()?.to_string(), p)));
     let mut all = Vec::from_iter(short);
-    let long = match files(&folder.join("long")) {
+    let below = folder.join("long");
+    let long = match as_on_linux(folder, &below, files(&below)) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(all),
         long => long?,
     };

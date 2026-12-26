@@ -452,6 +452,17 @@ fn build_stamp() -> &'static (String, Option<String>) {
 /// a note inside the file ([`build_id_of`]). Read from the file the process was started from:
 /// `/proc/self/exe` opens that file even after a rebuild has put another at its path. `Err`: why
 /// there is none to read, and what to do about it.
+#[cfg(windows)]
+fn linker_build_id() -> Result<String, String> {
+    // No note in a PE file says which link made it, so the file that holds this code is hashed whole.
+    let file = libc::own_image().ok_or("Windows does not say from which file this code was loaded: there is no cache")?;
+    let bytes = std::fs::read(&file).map_err(|e| format!("it cannot read its own {}: {e}. There is no cache", file.display()))?;
+    let mut h = antt_text::hash::Sha256::new();
+    h.bytes(&bytes);
+    Ok(h.finish().to_hex())
+}
+
+#[cfg(not(windows))]
 fn linker_build_id() -> Result<String, String> {
     let mut exe = std::fs::File::open("/proc/self/exe").map_err(|e| {
         format!("it cannot open its own executable to read the build id (/proc/self/exe: {e}). antt finds its executable through /proc, as on Linux: on a system without it there is no cache")

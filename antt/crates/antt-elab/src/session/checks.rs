@@ -2010,6 +2010,7 @@ fn check_modules_once(
 /// names every such entry, one a line, by its place under `dir`.
 pub fn module_files(dir: &std::path::Path) -> std::io::Result<Vec<std::path::PathBuf>> {
     let (mut out, mut refused) = (Vec::new(), Refused::default());
+    crate::project::spelled(dir)?;
     walk_antt(dir, &mut out, &mut refused)?;
     let listed = |entries: &[(std::path::PathBuf, String)]| -> String {
         (entries.iter())
@@ -2065,7 +2066,7 @@ fn walk_antt(
             refused.unreadable.push((dir.to_path_buf(), why));
         } else if t.is_symlink() && p.is_dir() {
             no_file("a symbolic link to a folder");
-        } else if t.is_symlink() && !p.is_file() {
+        } else if t.is_symlink() && (!p.is_file() || crate::project::spelled(&p).is_err()) {
             no_file("a symbolic link that leads to no file");
         } else if t.is_dir() && named_like_a_module {
             no_file("a folder");

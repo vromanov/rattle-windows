@@ -3703,6 +3703,7 @@ fn an_analysis_sees_the_file_of_a_module_come_or_go() {
 
 /// What counts is what stood there when the check looked.
 #[test]
+#[cfg(unix)]
 fn an_analysis_sees_a_file_come_or_go_while_it_runs() {
     let files = [
         ("Lib", "mod A\nmod B\nmod C\nmod D\n"),

@@ -87,6 +87,7 @@ dependencies = [
  "antt-text",
  "antt-tree",
  "antt-values",
+ "libc",
  "serde_json",
 ]
 

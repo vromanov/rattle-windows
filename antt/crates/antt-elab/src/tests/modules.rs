@@ -21538,6 +21538,7 @@ fn a_module_whose_artifact_cannot_be_written_and_its_importer_are_reported_as_un
 /// the most the file systems we run on allow: the temporary's name is longer, so it cannot be
 /// made, whoever runs the test.
 #[test]
+#[cfg(unix)]
 fn an_artifact_that_failed_to_load_is_marked_or_removed_and_the_words_say_which() {
     use crate::session::{Retired, retire_artifact, retired_words, write_marker};
     let dir = std::env::temp_dir().join(format!("antt-retire-{}", std::process::id()));

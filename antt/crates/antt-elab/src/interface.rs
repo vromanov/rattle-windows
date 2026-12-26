@@ -17,7 +17,29 @@ pub use antt_formats::archive::listed;
 use antt_formats::archive::{AGAIN, places, summed};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read as _;
+#[cfg(unix)]
 use std::os::unix::fs::FileExt as _;
+
+/// The one call of Unix's `FileExt` that this file makes.
+#[cfg(windows)]
+trait ReadExactAt {
+    fn read_exact_at(&self, to: &mut [u8], at: u64) -> std::io::Result<()>;
+}
+
+#[cfg(windows)]
+impl ReadExactAt for std::fs::File {
+    fn read_exact_at(&self, mut to: &mut [u8], mut at: u64) -> std::io::Result<()> {
+        while !to.is_empty() {
+            match std::os::windows::fs::FileExt::seek_read(self, to, at) {
+                Ok(0) => return Err(std::io::ErrorKind::UnexpectedEof.into()),
+                Ok(n) => (to, at) = (&mut to[n..], at + n as u64),
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+}
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 

@@ -590,6 +590,7 @@ fn no_cache_no_reading_below_and_a_long_name_is_found() {
 /// it reads a checked file or writes anything, for it writes the one and must never write the other. It is the session's one refusal,
 /// and no report comes of which a verdict could be made.
 #[test]
+#[cfg(unix)]
 fn a_directory_below_that_does_not_lie_apart_from_the_cache_is_refused() {
     let room = Room::new("apart");
     let texts = [("A", A), ("B", B)];
