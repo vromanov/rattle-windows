@@ -56,6 +56,23 @@ fn start() -> ExitCode
     }
 }
 
+/// The word with `/` for `\`, since the compiler finds a crate's other files with that. The two at the start of the path of
+/// another computer stay. Where `\` separates nothing, the word is as it was.
+fn forward(word: &str) -> String {
+    if std::path::MAIN_SEPARATOR != '\\' {
+        return String::from(word);
+    }
+    let (name, path) = match word.split_once('=') {
+        Some((name, path)) => (format!("{name}="), path),
+        None => (String::new(), word),
+    };
+    let (start, rest) = match path.strip_prefix("\\\\") {
+        Some(rest) => ("\\\\", rest),
+        None => ("", path),
+    };
+    format!("{name}{start}{}", rest.replace('\\', "/"))
+}
+
 #[unconfined]
 fn run() -> Result<(), String>
     panics_only_if { AnttMayPanic }
@@ -63,7 +80,7 @@ fn run() -> Result<(), String>
     let Ok(words) = std::env::try_args() else {
         return Err(String::from("error: can't read the arguments as UTF-8"));
     };
-    let words: Vec<String> = target_steps::with_files(words.skip(1).collect())?;
+    let words: Vec<String> = target_steps::with_files(words.skip(1).collect())?.iter().map(|word| forward(word)).collect();
     if asks_for_help(&words) {
         return print_usage();
     }
