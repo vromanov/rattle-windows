@@ -1,0 +1,192 @@
+#![targets("x86_64-linux")]
+#![total]
+
+//! The reader of a pack: one file that holds a toolchain's files, so that a start of the prover asks Windows for none
+//! of them. It takes any bytes: what doesn't fit is no entry, no name and no file.
+//!
+//! All numbers are little-endian. The header is 32 bytes. Entries of 32 bytes follow: the name's offset and length (4
+//! bytes each), the kind (8), then for a file its offset and length, and for a folder its first child and their number
+//! (8 each). A number of 2³² or more is refused. Entry 0 is the root. A folder's children are side by side, their names
+//! rising by bytes.
+
+ghost { from std.List use map };
+
+use steps::Steps;
+
+pub const HEADER: usize = 32;
+pub const ENTRY: usize = 32;
+pub const FILE: usize = 0;
+pub const FOLDER: usize = 1;
+
+#[derive(Clone, Copy)]
+pub struct Entry {
+    pub name_at: usize,
+    pub name_length: usize,
+    pub kind: usize,
+    /// The first child, or where the file's bytes begin.
+    pub first: usize,
+    /// The number of children, or of the file's bytes.
+    pub length: usize,
+}
+
+/// The number in the 4 bytes from `at`.
+pub fn word(bytes: &[u8], at: usize) -> Option<usize>
+    ensures { result ≡ specs.word bytes.now at }
+{
+    if bytes.len() < 4 || at > bytes.len() - 4 {
+        return None;
+    }
+    let number = u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]);
+    Some(number as usize)
+}
+
+/// The number in the 8 bytes from `at`, if it is below 2³².
+pub fn wide(bytes: &[u8], at: usize) -> Option<usize>
+    requires { at + 4 < 2 ^ 63 }
+    ensures { result ≡ specs.wide bytes.now at }
+{
+    let low = word(bytes, at)?;
+    match word(bytes, at + 4) {
+        Some(0) => Some(low),
+        _ => None,
+    }
+}
+
+/// The entry of this index, if the pack holds all of its 32 bytes.
+pub fn entry(bytes: &[u8], index: usize) -> Option<Entry>
+    ensures { result ≡ specs.entry bytes.now index }
+{
+    if index >= bytes.len() / ENTRY || bytes.len() / ENTRY - index < 2 {
+        return None;
+    }
+    let at = HEADER + index * ENTRY;
+    let name_at = word(bytes, at)?;
+    let name_length = word(bytes, at + 4)?;
+    let kind = wide(bytes, at + 8)?;
+    let first = wide(bytes, at + 16)?;
+    let length = wide(bytes, at + 24)?;
+    Some(Entry { name_at, name_length, kind, first, length })
+}
+
+/// The `size` bytes from `at`, if the pack holds them all.
+pub fn piece(bytes: &[u8], at: usize, size: usize) -> Option<&[u8]>
+    ensures { (found : _) → result ≡ Some found → found.now ≡ take size (drop at bytes.now) }
+    ensures fits { (found : _) → result ≡ Some found → at + size ≤ length bytes.now }
+    ensures none { result ≡ None → length bytes.now < at + size }
+{
+    if at > bytes.len() || bytes.len() - at < size {
+        return None;
+    }
+    let (_, rest) = bytes.split_at(at);
+    let (found, _) = rest.split_at(size);
+    Some(found)
+}
+
+/// The name of the entry of this index, if the pack holds it.
+pub fn name_of(bytes: &[u8], index: usize) -> Option<&[u8]>
+    ensures some { (found : _) → result ≡ Some found → specs.name_of bytes.now index ≡ Some found.now }
+    ensures none { result ≡ None → specs.name_of bytes.now index ≡ None }
+{
+    let found = entry(bytes, index)?;
+    piece(bytes, found.name_at, found.name_length)
+}
+
+/// The child of this folder with exactly this name, byte for byte. It looks at no entry twice, and at none beyond the
+/// pack's end.
+pub fn child(bytes: &[u8], folder: Entry, name: &[u8]) -> (Option<usize>, Steps)
+    ensures hit {
+        (i : ℕ) → result.0 ≡ Some i →
+            (folder.kind ≡ 1) × (folder.first ≤ i) × (i < folder.first + folder.length)
+            × (specs.name_of bytes.now i ≡ Some name.now)
+    }
+    ensures miss {
+        result.0 ≡ None → folder.kind ≡ 1 → (i : ℕ) → folder.first ≤ i → i < folder.first + folder.length →
+            specs.name_of bytes.now i ≡ Some name.now → ⊥
+    }
+    ensures fast { (result.1 ≤ folder.length) × (result.1 ≤ length bytes.now / 32) }
+{
+    let mut steps = Steps::none();
+    if folder.kind != FOLDER {
+        return (None, steps);
+    }
+    let held = bytes.len() / ENTRY;
+    let mut end = held;
+    if let Some(sum) = folder.first.checked_add(folder.length) && sum < held {
+        end = sum;
+    }
+    let mut i = folder.first;
+    while i < end {
+        steps.one();
+        if let Some(found) = name_of(bytes, i) && found == name {
+            return (Some(i), steps);
+        }
+        i += 1;
+    }
+    (None, steps)
+}
+
+/// The entry that the path leads to, from the root: each part is a child's whole name, byte for byte. So a name that
+/// wasn't put in, or is in another case, leads to nothing.
+pub fn find(bytes: &[u8], parts: &[&[u8]]) -> (Option<usize>, Steps)
+    ensures hit { (to : ℕ) → result.0 ≡ Some to → specs.Walks bytes.now 0 (map (λ part. part.now) parts.now) to }
+    ensures fast { result.1 ≤ length parts.now * (length bytes.now / 32) }
+{
+    let mut steps = Steps::none();
+    let mut at = 0;
+    for part in parts {
+        let Some(folder) = entry(bytes, at) else {
+            return (None, steps);
+        };
+        let (found, more) = child(bytes, folder, part);
+        steps.add(more);
+        let Some(next) = found else {
+            return (None, steps);
+        };
+        at = next;
+    }
+    (Some(at), steps)
+}
+
+/// Whether `a` comes before `b`, byte for byte.
+pub fn before(a: &[u8], b: &[u8]) -> bool
+    ensures { result ≡ true → specs.Below a.now b.now }
+{
+    let mut i = 0;
+    while i < a.len() && i < b.len() {
+        if a[i] != b[i] {
+            return a[i] < b[i];
+        }
+        i += 1;
+    }
+    a.len() < b.len()
+}
+
+/// Whether the folder's names rise, byte for byte. Then no two children have the same name, so a listing of the folder,
+/// its entries in order, gives each child once.
+pub fn rising(bytes: &[u8], folder: Entry) -> bool
+    ensures once {
+        result ≡ true → (i j : ℕ) → folder.first ≤ i → i < j → j < folder.first + folder.length →
+            (name : List ℕ) → specs.name_of bytes.now i ≡ Some name → specs.name_of bytes.now j ≡ Some name → ⊥
+    }
+{
+    if folder.length == 0 {
+        return true;
+    }
+    let Some(end) = folder.first.checked_add(folder.length) else {
+        return false;
+    };
+    let mut i = folder.first;
+    while i < end - 1 {
+        let Some(one) = name_of(bytes, i) else {
+            return false;
+        };
+        let Some(next) = name_of(bytes, i + 1) else {
+            return false;
+        };
+        if !before(one, next) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}

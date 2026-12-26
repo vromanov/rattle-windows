@@ -1,0 +1,130 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+-- The lemmas on the order of names.
+pub mod Order
+
+from Prim.Native.Nat use suc, zero, ◌-◌, ◌<◌
+from RattleGenerated.Prelude use List, Some, [], ℕ, ◌+◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌, inl, inr
+from native.List use drop, elements, get_elem?, get_or, length
+from Rattle.core.specs.Lemmas.Auto use auto, with_lists
+from std.List use map
+from std.Path use subst, sym, ◌∙◌
+from Rattle.pack.specs use Below, Next, Walks, name_of
+from Rattle.pack.crate.proofs.Order use later, never-itself
+from Rattle.pack.crate.needs use
+    before-loop-i-preserved-goal, before-returns-goal, before-returns-then-a-b-goal, find-loop-part-preserved-goal,
+    rising-loop-i-preserved-goal, rising-returns-clause-once-goal, word-returns-goal
+
+-- Answers every goal that has no answer below.
+pub ruleset default_tactic = (auto, with_lists)
+
+-- A byte that was found at an index is what the spec reads there.
+pub got : (l : List ℕ) (n x : ℕ) → get_elem? l n ≡ Some x → get_or l n 0 ≡ x
+got [] _ _ found = grind (elements, found)
+got (_ ∷ _) zero _ found = grind (elements, found)
+got (_ ∷ rest) (suc n) x found = got rest n x (grind (elements, found))
+
+pub word-returns {𝓁} : word-returns-goal {𝓁}
+word-returns known =
+  let b = known.args.bytes.now in
+  let at = known.args.at in
+  grind (elements, known.from_le_bytes-number.ensures.value.0,
+    got b at _ known.element-bytes.is, got b (at + 1) _ known.element-bytes-2.is,
+    got b (at + 2) _ known.element-bytes-3.is, got b (at + 3) _ known.element-bytes-4.is,
+    known.if-at-len.is, known.if-len-lt4.is, known.len-else-len-lt4.ensures.value)
+
+-- One part was taken and found: the steps grow by at most one folder, and the walk gets one child longer.
+pub find-loop-part-preserved {𝓁} : find-loop-part-preserved-goal {𝓁}
+find-loop-part-preserved known =
+  let hit = known.child-found.ensures.hit known.in-Some-found.field-0 known.in-Some-found.is in
+  let step : known.loop-part.part-iterator ≡ known.in-Some.field-0.now ∷ known.borrow-next.new =
+    grind (known.next.ensures.value, known.in-Some.is) in
+  (grind (with_lists), grind (with_lists), λ to walked. known.loop-part.invariant.2 to
+    (subst (λ left. Walks known.args.bytes.now known.loop-part.at (map (λ part. part.now) left) to) (sym step)
+      (known.in-Some-found.field-0, (known.in-Some-entry.field-0, sym known.entry-folder.ensures.value ∙ known.in-Some-entry.is, hit.0, hit.1, hit.2, hit.3), walked)))
+
+-- What is left from an index on begins with the byte that is there.
+pub at-drop : (l : List ℕ) (n x : ℕ) → get_elem? l n ≡ Some x → drop n l ≡ x ∷ drop (suc n) l
+at-drop [] _ _ found = grind (elements, found)
+at-drop (_ ∷ _) zero _ found = grind (elements, found)
+at-drop (_ ∷ rest) (suc n) x found = at-drop rest n x (grind (elements, found))
+
+-- The first byte that differs decides.
+pub before-returns-then-a-b {𝓁} : before-returns-then-a-b-goal {𝓁}
+before-returns-then-a-b known = λ smaller.
+  let a = known.args.a.now in
+  let b = known.args.b.now in
+  let i = known.loop-i.i in
+  let x = known.element-a.value in
+  let y = known.element-b.value in
+  let less : x < y = grind (smaller) in
+  let order : Below (x ∷ drop (suc i) a) (y ∷ drop (suc i) b) = inl less in
+  known.loop-i.invariant.2 (subst (λ l. Below l (drop i b)) (sym (at-drop a i x known.element-a.is))
+    (subst (λ r. Below (x ∷ drop (suc i) a) r) (sym (at-drop b i y known.element-b.is)) order))
+
+-- Nothing comes before whatever is left of a longer list.
+pub empty-before : (l : List ℕ) (n : ℕ) → n < length l → Below [] (drop n l)
+empty-before [] n less = absurd (grind (elements, less))
+empty-before (_ ∷ _) zero _ = tt
+empty-before (_ ∷ rest) (suc n) less = empty-before rest n (grind (elements, less))
+
+pub nothing-past : (l : List ℕ) (n : ℕ) → length l ≤ n → drop n l ≡ []
+nothing-past [] n _ = grind (elements)
+nothing-past (_ ∷ _) zero short = absurd (grind (elements, short))
+nothing-past (_ ∷ rest) (suc n) short = grind (elements, nothing-past rest n (grind (elements, short)))
+
+pub before-loop-i-preserved {𝓁} : before-loop-i-preserved-goal {𝓁}
+before-loop-i-preserved known =
+  let a = known.args.a.now in
+  let b = known.args.b.now in
+  let i = known.loop-i.i in
+  let x = known.element-a.value in
+  let y = known.element-b.value in
+  let next : known.i.result ≡ suc i = omega (known.i.is) in
+  let same : x ≡ y = grind (known.if-a-b.is) in
+  (omega (next, known.if-i-len.is, known.len.ensures.value), omega (next, known.if-i-len-then-i-len.is),
+   λ rest. known.loop-i.invariant.2 (subst (λ l. Below l (drop i b)) (sym (at-drop a i x known.element-a.is))
+     (subst (λ r. Below (x ∷ drop (suc i) a) r) (sym (at-drop b i y known.element-b.is))
+       (inr (same, subst (λ n. Below (drop n a) (drop n b)) next rest)))))
+
+-- The loop ended with `a` used up, if `a` is the shorter one.
+pub before-returns {𝓁} : before-returns-goal {𝓁}
+before-returns known = λ shorter.
+  let a = known.args.a.now in
+  let b = known.args.b.now in
+  let i = known.loop-i.i in
+  let less : length a < length b =
+    grind (shorter, known.len-2.ensures.value, known.len-3.ensures.value) in
+  let used : length a ≤ i = elim known.not-then-i-len.branch
+    [ inl way ↦ omega (way.if-i-len.is, known.len.ensures.value)
+    | inr way ↦ omega (way.if-i-len-then-i-len.is, way.len-then-i-len.ensures.value, less) ] in
+  known.loop-i.invariant.2 (subst (λ l. Below l (drop i b)) (sym (nothing-past a i used))
+    (empty-before b i (omega (less, known.loop-i.invariant.0, used))))
+
+pub rising-loop-i-preserved {𝓁} : rising-loop-i-preserved-goal {𝓁}
+rising-loop-i-preserved known =
+  let next : known.i.result ≡ known.loop-i.i + 1 = known.i.is in
+  let one = known.in-Some-name_of.field-0.now in
+  let two = known.in-Some-name_of-2.field-0.now in
+  let here : Next known.args.bytes.now known.loop-i.i =
+    (one, two,
+     known.name_of-one.ensures.some known.in-Some-name_of.field-0 known.in-Some-name_of.is,
+     grind (known.name_of-next.ensures.some known.in-Some-name_of-2.field-0 known.in-Some-name_of-2.is),
+     known.before-2.ensures.value (known.if-not-before.is)) in
+  (omega (next, known.loop-i.invariant.0), omega (next, known.loop-i-test.is), known.loop-i.invariant.2,
+   λ k low high. let cases : (k < known.loop-i.i) ⊎ (k ≡ known.loop-i.i) = omega (next, high) in elim cases
+     [ inl old ↦ known.loop-i.invariant.3 k low old
+     | inr last ↦ subst (λ n. Next known.args.bytes.now n) (sym last) here ])
+
+pub rising-returns-clause-once {𝓁} : rising-returns-clause-once-goal {𝓁}
+rising-returns-clause-once known = λ _ i j low ordered high name at_i at_j.
+  let bytes = known.args.bytes.now in
+  let first = known.args.folder.first in
+  let size = known.args.folder.length in
+  let each : (k : ℕ) → first ≤ k → k + 1 < first + size → Next bytes k = λ k from inside.
+    known.loop-i.invariant.3 k from (omega (inside, known.loop-i-test.is, known.loop-i.invariant.2)) in
+  let gap = j - i - 1 in
+  let there : j ≡ suc (i + gap) = omega (ordered) in
+  never-itself name (later bytes first size each gap i low (omega (high, there)) name name at_i
+    (subst (λ n. name_of bytes n ≡ Some name) there at_j))

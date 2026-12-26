@@ -1,0 +1,9 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌+◌
+from Rattle.steps.crate.given use impl-Steps-add-given
+
+-- What `update` does to the number.
+abbrev pub impl-Steps-add {𝓁} : impl-Steps-add-given {𝓁}
+impl-Steps-add = record { update-ghosts = λ now. record { change = λ count. count + now.more }; }

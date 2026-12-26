@@ -1,0 +1,13 @@
+# AnTT's command line asks for mimalloc, which is in C. `coil rattle` builds it to print one listing, with this instead:
+# the heap of Windows.
+[package]
+name = "mimalloc"
+version = "0.1.52"
+edition = "2024"
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[features]
+no_thp = []

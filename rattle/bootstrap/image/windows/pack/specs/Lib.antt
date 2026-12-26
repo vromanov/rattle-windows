@@ -1,0 +1,64 @@
+from Prim.Native.Nat use suc, zero
+from std.Path use ◌≡◌
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, leb, length, take, ℕ, ⊤, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌∷◌, ◌≤◌, ◌⊎◌
+from Rattle.core.specs.bits use of_little_endian
+from native.List use get_or
+from Rattle.pack.types use Entry
+
+-- The number in the 4 bytes from `at`, if the pack holds them.
+abbrev pub word : List ℕ → ℕ → Option ℕ
+word bytes at = cond (leb (at + 4) (length bytes))
+    (Some (of_little_endian
+      [ get_or bytes at 0, get_or bytes (at + 1) 0, get_or bytes (at + 2) 0, get_or bytes (at + 3) 0 ]))
+    None
+
+abbrev pub both : Option ℕ → Option ℕ → Option ℕ
+both (Some low) (Some zero) = Some low
+both _ _ = None
+
+-- The number in the 8 bytes from `at`, if it is below 2³².
+abbrev pub wide : List ℕ → ℕ → Option ℕ
+wide bytes at = both (word bytes at) (word bytes (at + 4))
+
+abbrev pub make : Option ℕ → Option ℕ → Option ℕ → Option ℕ → Option ℕ → Option Entry
+make (Some a) (Some b) (Some c) (Some d) (Some e) =
+  Some record { name_at = a; name_length = b; kind = c; first = d; length = e }
+make _ _ _ _ _ = None
+
+abbrev pub entry-at : List ℕ → ℕ → Option Entry
+entry-at bytes at =
+  make (word bytes at) (word bytes (at + 4)) (wide bytes (at + 8)) (wide bytes (at + 16)) (wide bytes (at + 24))
+
+abbrev pub entry : List ℕ → ℕ → Option Entry
+entry bytes index = cond (leb (index + 2) (length bytes / 32)) (entry-at bytes (32 + index * 32)) None
+
+-- The name of the entry of this index, if the pack holds it.
+abbrev pub name_at : List ℕ → Option Entry → Option (List ℕ)
+name_at _ None = None
+name_at bytes (Some e) = cond (leb (e.name_at + e.name_length) (length bytes))
+    (Some (take e.name_length (drop e.name_at bytes))) None
+
+abbrev pub name_of : List ℕ → ℕ → Option (List ℕ)
+name_of bytes index = name_at bytes (entry bytes index)
+
+-- `c` is a child of the entry `at`, with exactly this name.
+abbrev pub Child : List ℕ → ℕ → ℕ → List ℕ → Type 0
+Child bytes at c name = (folder : Entry) × (entry bytes at ≡ Some folder) × (folder.kind ≡ 1)
+  × (folder.first ≤ c) × (c < folder.first + folder.length) × (name_of bytes c ≡ Some name)
+
+-- The path's parts lead from `at` to `to`, one child after another.
+abbrev pub Walks : List ℕ → ℕ → List (List ℕ) → ℕ → Type 0
+Walks _ at [] to = at ≡ to
+Walks bytes at (part ∷ rest) to = (c : ℕ) × Child bytes at c part × Walks bytes c rest to
+
+-- The order of names: byte for byte, and a name before every longer one that begins with it.
+abbrev pub Below : List ℕ → List ℕ → Type 0
+Below _ [] = ⊥
+Below [] (_ ∷ _) = ⊤
+Below (x ∷ xs) (y ∷ ys) = (x < y) ⊎ ((x ≡ y) × Below xs ys)
+
+-- The name of the entry `i` is before the name of the entry after it.
+abbrev pub Next : List ℕ → ℕ → Type 0
+Next bytes i = (one : List ℕ) × (two : List ℕ) × (name_of bytes i ≡ Some one) × (name_of bytes (suc i) ≡ Some two)
+  × Below one two

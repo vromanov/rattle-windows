@@ -1,0 +1,27 @@
+# Deliberate bugs. Each one replaces `old`, which occurs once, with `new`.
+
+[[bug]]
+name = "one_counts_nothing"
+meaning = "a round isn't counted"
+old = """        self.mine.advance(&mut self.other);"""
+new = ""
+
+[[bug]]
+name = "one_counts_two"
+meaning = "a round counts twice"
+old = """        self.mine.advance(&mut self.other);"""
+new = """        self.mine.advance(&mut self.other);
+        self.mine.advance(&mut self.other);"""
+
+[[bug]]
+name = "add_counts_one"
+meaning = "the steps of a called function count as one"
+old = """        self.mine.update(&mut self.other);"""
+new = """        self.mine.advance(&mut self.other);"""
+
+[[bug]]
+name = "none_starts_at_one"
+meaning = "a new count isn't empty"
+old = """        let (mine, other) = Half::pair();"""
+new = """        let (mut mine, mut other) = Half::pair();
+        mine.advance(&mut other);"""

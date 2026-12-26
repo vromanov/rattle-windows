@@ -1,0 +1,63 @@
+# Deliberate bugs. In each, `old` occurs exactly once in src/lib.rt and is replaced by `new`.
+
+[[bug]]
+name = "lazy_answer"
+meaning = "a folder never has the name"
+old = "return (Some(i), steps);"
+new = "return (None, steps);"
+
+[[bug]]
+name = "any_name_of_that_length"
+meaning = "a name of the same length passes, so another case would open the file"
+old = "&& found == name {"
+new = "&& found.len() == name.len() {"
+
+[[bug]]
+name = "skips_the_first_child"
+meaning = "the first child of a folder is never found"
+old = "let mut i = folder.first;\n    while i < end {"
+new = "let mut i = folder.first;\n    if i < end {\n        i += 1;\n    }\n    while i < end {"
+
+[[bug]]
+name = "beyond_the_folder"
+meaning = "the search goes on into the next folder's children"
+old = "        end = sum;\n"
+new = "        end = sum + 1;\n"
+
+[[bug]]
+name = "into_a_file"
+meaning = "a file's bytes are searched as if it were a folder"
+old = "if folder.kind != FOLDER {"
+new = "if folder.kind != FOLDER && folder.kind != FILE {"
+
+[[bug]]
+name = "path_stops_early"
+meaning = "a path whose part is missing leads to the folder before it"
+old = """let Some(next) = found else {
+            return (None, steps);"""
+new = """let Some(next) = found else {
+            return (Some(at), steps);"""
+
+[[bug]]
+name = "equal_names_pass"
+meaning = "two children of one name pass the check, and a listing gives a child twice"
+old = "a.len() < b.len()\n}"
+new = "a.len() <= b.len()\n}"
+
+[[bug]]
+name = "last_pair_unchecked"
+meaning = "the last two names are never compared"
+old = "while i < end - 1 {"
+new = "while i < end - 1 && i + 1 != end - 1 {"
+
+[[bug]]
+name = "wrong_byte_order"
+meaning = "numbers are read with the most significant byte first"
+old = "[bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]"
+new = "[bytes[at + 3], bytes[at + 2], bytes[at + 1], bytes[at]]"
+
+[[bug]]
+name = "too_long_a_file"
+meaning = "a file that the pack holds only in part is given"
+old = "if at > bytes.len() || bytes.len() - at < size {"
+new = "if at > bytes.len() {"

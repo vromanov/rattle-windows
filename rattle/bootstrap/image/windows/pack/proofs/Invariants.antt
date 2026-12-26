@@ -1,0 +1,50 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌/◌
+from RattleGenerated.Prelude use Some, ◌⊎◌
+from Rattle.pack.crate.given use before-given, child-given, find-given, rising-given
+from Rattle.pack.specs use Below, Next, Walks, name_of
+from std.List use map
+from native.List use drop, length
+from std.Path use ◌≡◌
+
+-- `loop-i`: no entry from the first child up to `i` has the name, and `end` is the folder's end or the pack's.
+abbrev pub child {𝓁} : child-given {𝓁, _}
+child = record {
+  loop-i = λ now.
+    (now.folder.kind ≡ 1) × (now.folder.first ≤ now.i) × (now.steps ≡ now.i - now.folder.first)
+    × (now.steps ≤ now.folder.length) × (now.steps ≤ length now.bytes.now / 32)
+    × (now.end ≤ now.folder.first + now.folder.length) × (now.end ≤ length now.bytes.now / 32)
+    × ((now.end ≡ now.folder.first + now.folder.length) ⊎ (now.end ≡ length now.bytes.now / 32))
+    × ((j : ℕ) → now.folder.first ≤ j → j < now.i → name_of now.bytes.now j ≡ Some now.name.now → ⊥);
+  loop-i-measure = λ now. now.end - now.i;
+}
+
+-- `loop-part`: whatever the parts that are left lead to from `at`, all the parts lead to from the root.
+abbrev pub find {𝓁} : find-given {𝓁, _}
+find = record {
+  loop-part = λ now.
+    (now.steps ≤ (length now.parts.now - length now.part-iterator) * (length now.bytes.now / 32))
+    × (length now.part-iterator ≤ length now.parts.now)
+    × ((to : ℕ) → Walks now.bytes.now now.at (map (λ part. part.now) now.part-iterator) to →
+        Walks now.bytes.now 0 (map (λ part. part.now) now.parts.now) to);
+}
+
+-- `loop-i`: the two are alike up to `i`, so an order of what is left is the order of both.
+abbrev pub before {𝓁} : before-given {𝓁, _}
+before = record {
+  loop-i = λ now.
+    (now.i ≤ length now.a.now) × (now.i ≤ length now.b.now)
+    × (Below (drop now.i now.a.now) (drop now.i now.b.now) → Below now.a.now now.b.now);
+  loop-i-measure = λ now. length now.a - now.i;
+}
+
+-- `loop-i`: each name from the first child up to `i` is before the next one.
+abbrev pub rising {𝓁} : rising-given {𝓁, _}
+rising = record {
+  loop-i = λ now.
+    (now.folder.first ≤ now.i) × (now.i + 1 ≤ now.end) × (now.end ≡ now.folder.first + now.folder.length)
+    × ((k : ℕ) → now.folder.first ≤ k → k < now.i → Next now.bytes.now k);
+  loop-i-measure = λ now. now.end - now.i;
+}

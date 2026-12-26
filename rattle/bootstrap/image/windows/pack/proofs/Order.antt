@@ -1,0 +1,41 @@
+-- Names that rise from each entry to the next never repeat.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use List, Some, [], ℕ, ◌+◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌, inl, inr
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.pack.specs use Below, Next, name_of
+from std.Option use some
+
+pub trans : (a b c : List ℕ) → Below a b → Below b c → Below a c
+trans _ [] _ first _ = absurd first
+trans _ (_ ∷ _) [] _ second = absurd second
+trans [] (_ ∷ _) (_ ∷ _) _ _ = tt
+trans (x ∷ xs) (y ∷ ys) (z ∷ zs) first second = elim first
+  [ inl xy ↦ elim second
+      [ inl yz ↦ inl (omega (xy, yz))
+      | inr same ↦ inl (subst (λ n. x < n) same.0 xy) ]
+  | inr sameXY ↦ elim second
+      [ inl yz ↦ inl (subst (λ n. n < z) (sym sameXY.0) yz)
+      | inr sameYZ ↦ inr (sameXY.0 ∙ sameYZ.0, trans xs ys zs sameXY.1 sameYZ.1) ] ]
+
+pub never-itself : (a : List ℕ) → Below a a → ⊥
+never-itself [] below = absurd below
+never-itself (x ∷ xs) below = elim below
+  [ inl less ↦ absurd (omega less)
+  | inr same ↦ never-itself xs same.1 ]
+
+-- Where every name of the folder is before the next, it is before each later one too.
+pub later : (bytes : List ℕ) (first size : ℕ) →
+  ((k : ℕ) → first ≤ k → k + 1 < first + size → Next bytes k) →
+  (gap i : ℕ) → first ≤ i → i + gap + 1 < first + size →
+  (x y : List ℕ) → name_of bytes i ≡ Some x → name_of bytes (suc (i + gap)) ≡ Some y → Below x y
+later bytes first size each zero i from inside x y at_i at_j =
+  let step = each i from (omega inside) in
+  let one : step.0 ≡ x = grind (step.2, at_i) in
+  let two : step.1 ≡ y = grind (step.3, at_j) in
+  subst (λ n. Below n y) one (subst (λ n. Below step.0 n) two step.4)
+later bytes first size each (suc gap) i from inside x y at_i at_j =
+  let step = each i from (omega inside) in
+  let one : step.0 ≡ x = grind (step.2, at_i) in
+  let rest = later bytes first size each gap (suc i) (omega from) (omega inside) step.1 y step.3
+    (grind (at_j)) in
+  trans x step.1 y (subst (λ n. Below n step.1) one step.4) rest

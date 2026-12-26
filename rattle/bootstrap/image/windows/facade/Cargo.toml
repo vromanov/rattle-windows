@@ -1,0 +1,17 @@
+# The facade's sources, rattle/compiler/antt-facade/src, as a crate of Cargo.
+[package]
+name = "antt-facade"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+antt-elab = { path = "../antt/crates/antt-elab" }
+antt-meter = { path = "../antt/crates/antt-meter" }
+antt-native = { path = "../antt/crates/antt-native" }
+antt-process-sys = { path = "../antt/crates/antt-process-sys" }
+antt-terms = { path = "../antt/crates/antt-terms" }
+antt-text = { path = "../antt/crates/antt-text" }
+
+[lints.rust]
+unsafe_code = "forbid"

@@ -1,0 +1,36 @@
+# antt, the facade over it and the generated wrappers, as one DLL. The Windows twin of ../Cargo.toml.
+# The paths are those of the tree that `coil dll` assembles: these files, with AnTT, the facade's sources,
+# the allocator and the wrappers beside them. README.md here says more.
+# It is the workspace's root: Cargo hashes the path of a crate below the root from the root, so the DLL has the same
+# bytes in every folder. Of a crate outside it, it hashes the whole path.
+# `trim-paths` takes the folders out of the source paths, and not by flags: AnTT's build hashes the flags into its id.
+cargo-features = ["trim-paths"]
+
+[package]
+name = "antt-dll"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+name = "antt"
+path = "lib.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+antt-facade = { path = "facade" }
+libc = { path = "winlibc" }
+
+[workspace]
+exclude = ["facade", "antt", "winlibc"]
+
+[patch.crates-io]
+libc = { path = "winlibc" }
+
+[profile.release]
+lto = "fat"
+trim-paths = "all"
+codegen-units = 1
+# antt requires these two of any workspace that links it.
+overflow-checks = true
+package.antt-appendvec.debug-assertions = true

@@ -1,0 +1,9 @@
+[package]
+name = "libc"
+version = "0.2.189"
+edition = "2024"
+publish = false
+description = "The part of libc that AnTT's four system files use, made of Windows calls."
+
+[lib]
+path = "src/lib.rs"

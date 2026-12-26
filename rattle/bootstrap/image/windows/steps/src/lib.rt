@@ -1,0 +1,67 @@
+#![targets("x86_64-linux")]
+#![total]
+
+//! A number of steps that exists only in proofs. It takes no room, and a round of a loop gets no instruction for it.
+//!
+//! A step is one round of a loop. A function with a loop returns its `Steps`, and says in `ensures fast` how many there can be.
+//! A function that calls it adds them to its own. `Steps` has no `Drop`, so code that loses them doesn't compile.
+//!
+//! Nothing here forces a loop to call `one`. With `ensures fast { result.1 ≤ .. }` a loop that never counts is proved too,
+//! so each loop starts with `steps.one()`, and the `promises` command of Coil looks for it.
+
+ghost { from Rattle.core.specs.Threads.Algebra.Halves use count as counted };
+
+use std::algebra::Half;
+use std::marker::Model;
+use std::mem::ManuallyDrop;
+
+/// How many steps were counted. A contract sees the number.
+pub struct Steps {
+    mine: ManuallyDrop<Half>,
+    other: ManuallyDrop<Half>,
+    ghost same_name: { mine.value.name ≡ other.value.name },
+    ghost same_count: { counted mine.value ≡ counted other.value },
+}
+
+impl Model for Steps {
+    ghost Value = { ℕ };
+    ghost Steps = { λ mine _. counted mine.value };
+}
+
+impl Steps {
+    #[inline]
+    pub fn none() -> Steps
+        ensures { result ≡ 0 }
+        spec { λ run. limited_to (λ _. no_effects) this-clauses run }
+    {
+        let (mine, other) = Half::pair();
+        Steps { mine: ManuallyDrop::new(mine), other: ManuallyDrop::new(other) }
+    }
+
+    /// Counts one round of a loop.
+    #[inline]
+    pub fn one(&mut self)
+        ensures { self.new ≡ self.old + 1 }
+        spec { λ run. limited_to (λ _ _. no_effects) this-clauses run }
+    {
+        self.mine.advance(&mut self.other);
+    }
+
+    /// Counts the steps of a function that was called.
+    #[inline]
+    pub fn add(&mut self, more: Steps)
+        ensures { self.new ≡ self.old + more }
+        spec { λ run. limited_to (λ _ _ _. no_effects) this-clauses run }
+    {
+        self.mine.update(&mut self.other);
+        let Steps { mine: _, other: _ } = more;
+    }
+
+    /// For a caller that promises nothing about time, such as `main`.
+    #[inline]
+    pub fn forget(self)
+        spec { λ run. limited_to (λ _ _. no_effects) this-clauses run }
+    {
+        let Steps { mine: _, other: _ } = self;
+    }
+}
