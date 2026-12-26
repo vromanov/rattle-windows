@@ -140,6 +140,7 @@ struct state {
     void *fd_locks[MAX_FDS];        /* SRWLOCKs */
     wchar *scratch[SCRATCH];        /* paths of the calls that run beside each other */
     u32 scratch_busy[SCRATCH];
+    u64 renaming[PATH_UNITS / 4 + 4]; /* a FILE_RENAME_INFO with its path, under the lock */
 };
 
 #define O_ACCMODE 3
@@ -634,6 +635,34 @@ static i64 meta_at(void **iat, struct state *st, i64 dirfd, const char *path, u6
 }
 
 typedef i32 (API *fn_SetFileInformationByHandle)(HANDLE, i32, const void *, u32);
+typedef u32 (API *fn_GetFullPathNameW)(const wchar *, u32, wchar *, wchar **);
+
+/* MoveFileExW doesn't replace a file that somebody holds open, which Linux does. This renames `path_a` over the file
+   `path_b` as POSIX does: the name goes to the new file, and who holds the old one open keeps it. It does nothing if one
+   of them holds it against deleting, or if either name is a folder. Returns whether it renamed. */
+static int rename_over(struct state *st, void **iat) {
+    u32 from = CALL(fn_GetFileAttributesW, GetFileAttributesW)(st->path_a);
+    u32 to = CALL(fn_GetFileAttributesW, GetFileAttributesW)(st->path_b);
+    if (from == 0xffffffff || to == 0xffffffff || ((from | to) & FILE_ATTRIBUTE_DIRECTORY)) return 0;
+    HANDLE kernel = CALL(fn_LoadLibraryA, LoadLibraryA)("kernel32.dll");
+    fn_SetFileInformationByHandle set =
+        (fn_SetFileInformationByHandle)CALL(fn_GetProcAddress, GetProcAddress)(kernel, "SetFileInformationByHandle");
+    fn_GetFullPathNameW full = (fn_GetFullPathNameW)CALL(fn_GetProcAddress, GetProcAddress)(kernel, "GetFullPathNameW");
+    if (!set || !full) return 0;
+    /* FILE_RENAME_INFO: flags, a handle that stays 0, the name's length in bytes, the name. */
+    u8 *info = (u8 *)st->renaming;
+    u32 units = full(st->path_b, PATH_UNITS, (wchar *)(info + 20), 0);
+    if (!units || units >= PATH_UNITS) return 0;
+    *(u32 *)info = 1 | 2;                               /* replace if it exists, with POSIX semantics */
+    *(u64 *)(info + 8) = 0;
+    *(u32 *)(info + 16) = units * 2;
+    HANDLE h = CALL(fn_CreateFileW, CreateFileW)(st->path_a, 0x00010000 /* DELETE */, FILE_SHARE_ALL, 0, 3,
+                                                 FILE_FLAG_BACKUP_SEMANTICS | 0x00200000 /* not through a link */, 0);
+    if (h == (HANDLE)-1) return 0;
+    i32 done = set(h, 22 /* FileRenameInfoEx */, info, 24 + units * 2);
+    CALL(fn_CloseHandle, CloseHandle)(h);
+    return done != 0;
+}
 typedef void (API *fn_GetSystemTimePreciseAsFileTime)(u64 *);
 
 static HANDLE open_attributes(void **iat, const wchar *path) {
@@ -1605,8 +1634,10 @@ static i64 call_locked(void **iat, struct state *st, i64 nr, struct args *a) {
         if ((r = win_path(iat, from, base_from, st->path_a)) < 0) return r;
         if ((r = win_path(iat, to, base_to, st->path_b)) < 0) return r;
         u32 replace = (nr == 316 && (A4 & 1)) ? 0 : 1;   /* RENAME_NOREPLACE */
-        if (!CALL(fn_MoveFileExW, MoveFileExW)(st->path_a, st->path_b, replace | 2))
-            return errno_of(CALL(fn_GetLastError, GetLastError)());
+        if (!CALL(fn_MoveFileExW, MoveFileExW)(st->path_a, st->path_b, replace | 2)) {
+            u32 e = CALL(fn_GetLastError, GetLastError)();
+            if (!(e == 5 && replace && rename_over(st, iat))) return errno_of(e);
+        }
         return 0;
     }
     case 76: case 77: {                                 /* truncate, ftruncate */

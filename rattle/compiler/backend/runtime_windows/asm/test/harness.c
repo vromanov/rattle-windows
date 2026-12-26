@@ -302,6 +302,46 @@ static DWORD WINAPI tests(void *unused) {
     CHECK(SYS(263, dfd, "b.txt", 0, 0, 0, 0) == 0, "unlinkat a file");
     SYS(3, dfd, 0, 0, 0, 0, 0);
     CHECK(SYS(84, "rt-dir", 0, 0, 0, 0, 0) == 0, "rmdir");
+    /* ---- a rename over a file that somebody holds open: what writes a file beside its place and renames it ---- */
+    {
+        char text[16];
+        CHECK(SYS(83, "rn", 0755, 0, 0, 0, 0) == 0, "mkdir rn");
+#define PUT(path, content) do { long long w = SYS(2, path, 0x241, 0644, 0, 0, 0); SYS(1, w, content, strlen(content), 0, 0, 0); SYS(3, w, 0, 0, 0, 0, 0); } while (0)
+#define SAYS(at, want) (memset(text, 0, 16), SYS(0, at, text, 15, 0, 0, 0) == (long long)strlen(want) && !strcmp(text, want))
+        PUT("rn/out", "old");
+        long long reader = SYS(2, "rn/out", 0, 0, 0, 0, 0);
+        PUT("rn/out.partial", "new!");
+        long long r = SYS(82, "rn/out.partial", "rn/out", 0, 0, 0, 0);
+        CHECK(r == 0, "rename over a file that is open for reading -> %lld", r);
+        CHECK(SAYS(reader, "old"), "who had it open reads the old content: %s", text);
+        SYS(3, reader, 0, 0, 0, 0, 0);
+        long long after = SYS(2, "rn/out", 0, 0, 0, 0, 0);
+        CHECK(SAYS(after, "new!"), "the name has the new content: %s", text);
+        SYS(3, after, 0, 0, 0, 0, 0);
+        CHECK(SYS(4, "rn/out.partial", stx, 0, 0, 0, 0) == -2, "the old name is gone");
+
+        PUT("rn/out.partial", "newer");
+        HANDLE strict = CreateFileA("rn/out", GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, 0, 0);
+        r = SYS(82, "rn/out.partial", "rn/out", 0, 0, 0, 0);
+        CHECK(strict != INVALID_HANDLE_VALUE && r == -13, "over a file that another program holds against it: refused, %lld", r);
+        CloseHandle(strict);
+        after = SYS(2, "rn/out", 0, 0, 0, 0, 0);
+        CHECK(SAYS(after, "new!"), "and it keeps its content: %s", text);
+        SYS(3, after, 0, 0, 0, 0, 0);
+        r = SYS(82, "rn/out.partial", "rn/out", 0, 0, 0, 0);
+        CHECK(r == 0, "once that program closed it -> %lld", r);
+
+        CHECK(SYS(83, "rn/dir", 0755, 0, 0, 0, 0) == 0, "mkdir rn/dir");
+        PUT("rn/file", "x");
+        r = SYS(82, "rn/file", "rn/dir", 0, 0, 0, 0);
+        CHECK(r < 0, "a file over a folder is refused: %lld", r);
+        r = SYS(316, -100, "rn/file", -100, "rn/out", 1, 0);
+        CHECK(r == -17, "RENAME_NOREPLACE over a file: %lld", r);
+        SYS(87, "rn/file", 0, 0, 0, 0, 0); SYS(87, "rn/out", 0, 0, 0, 0, 0);
+        CHECK(SYS(84, "rn/dir", 0, 0, 0, 0, 0) == 0 && SYS(84, "rn", 0, 0, 0, 0, 0) == 0, "rn is empty and goes");
+#undef PUT
+#undef SAYS
+    }
     /* ---- the rules of paths, links and devices ---- */
     {
         SYS(83, "rl", 0755, 0, 0, 0, 0); SYS(83, "rl/in", 0755, 0, 0, 0, 0);
