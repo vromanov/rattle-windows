@@ -96,6 +96,8 @@ static i64 errno_of(u32 e) {
 #define MAX_FDS 4096
 #define DIR_BUFFER 65536
 #define PATH_UNITS 32768
+#define SCRATCH 64
+#define NOT_MINE ((i64)0x8000000000000000ull)
 
 enum { K_FREE = 0, K_FILE, K_DIR, K_CONSOLE, K_PIPE, K_NULL, K_SOCKET, K_MEMORY };
 
@@ -109,6 +111,7 @@ struct fd {
     u32 dir_used, dir_at;
     u32 dir_done;
     u32 datagrams;      /* a socket of datagrams */
+    u32 lock;           /* which of `fd_locks` guards this one: descriptors that share a file object share it */
 };
 
 #define EVENTS 1024
@@ -131,6 +134,12 @@ struct state {
     struct fd fds[MAX_FDS];
     wchar path_a[PATH_UNITS];       /* scratch for one path, under the lock */
     wchar path_b[PATH_UNITS];
+    /* The calls on files run beside each other (file_call). Who uses a descriptor's handle or buffer there holds its
+       lock; who closes or replaces one holds `lock` and then that. Never `lock` after it. A file object has one position,
+       so a read at an offset, which moves it and puts it back, holds the same lock as each other read of that object. */
+    void *fd_locks[MAX_FDS];        /* SRWLOCKs */
+    wchar *scratch[SCRATCH];        /* paths of the calls that run beside each other */
+    u32 scratch_busy[SCRATCH];
 };
 
 #define O_ACCMODE 3
@@ -162,6 +171,7 @@ static struct state *init(void **iat, u64 *cell) {
         /* A program with windows has no standard streams: like /dev/null then. */
         st->fds[i].kind = !h || h == (HANDLE)(i64)-1 ? K_NULL : type == 2 ? K_CONSOLE : type == 3 ? K_PIPE : K_FILE;
         st->fds[i].flags = i == 0 ? 0 : O_WRONLY;
+        st->fds[i].lock = 0;       /* the three may be one file object, as with 2>&1 */
     }
     CALL(fn_SetConsoleCP, SetConsoleOutputCP)(65001);   /* UTF-8 on the console */
     CALL(fn_SetConsoleCP, SetConsoleCP)(65001);
@@ -186,6 +196,7 @@ static i64 new_fd(struct state *st, HANDLE h, u32 kind, u32 flags) {
             st->fds[i].handle = h;
             st->fds[i].kind = kind;
             st->fds[i].flags = flags;
+            st->fds[i].lock = (u32)i;
             return i;
         }
     }
@@ -307,17 +318,17 @@ static int is_link_at(void **iat, const wchar *path) {
     return is;
 }
 
-static i64 do_open(void **iat, struct state *st, i64 dirfd, const char *path, u64 flags) {
-    i64 error;
-    const wchar *base = dir_base(st, dirfd, &error);
-    if (error) return error;
-    wchar *w = st->path_a;
-    i64 len = win_path(iat, path, base, w);
-    if (len < 0) return len;
-
-    u32 attributes = CALL(fn_GetFileAttributesW, GetFileAttributesW)(w);
-    int exists = attributes != 0xffffffffu;
-    int is_dir = exists && (attributes & FILE_ATTRIBUTE_DIRECTORY);
+/* Opens the path in `w` as `flags` ask. Uses no state, so that opens of several threads don't wait for one another. */
+static i64 open_path(void **iat, const wchar *w, u64 flags, HANDLE *out, int *out_dir) {
+    u32 attributes = 0xffffffffu;
+    int exists = 0, is_dir = 0;
+    /* A plain open for reading needs nothing from the path beforehand: it opens, and asks the handle what it got. */
+    int plain = (flags & O_ACCMODE) == 0 && !(flags & (O_CREAT | O_EXCL | O_TRUNC | O_NOFOLLOW | O_DIRECTORY | O_PATH));
+    if (!plain) {
+        attributes = CALL(fn_GetFileAttributesW, GetFileAttributesW)(w);
+        exists = attributes != 0xffffffffu;
+        is_dir = exists && (attributes & FILE_ATTRIBUTE_DIRECTORY);
+    }
     if ((flags & O_DIRECTORY) && exists && !is_dir) return -ENOTDIR;
     if ((flags & O_DIRECTORY) && !exists) return -ENOENT;
     if (is_dir && (flags & O_ACCMODE) != 0 && !(flags & O_PATH)) return -EISDIR;
@@ -343,8 +354,24 @@ static i64 do_open(void **iat, struct state *st, i64 dirfd, const char *path, u6
                                                  FILE_FLAG_BACKUP_SEMANTICS | 0x80 | how, 0);
     if (h == INVALID_HANDLE) return errno_of(CALL(fn_GetLastError, GetLastError)());
     if (how && is_link(iat, h)) { CALL(fn_CloseHandle, CloseHandle)(h); return -ELOOP; }
+    if (plain) {
+        u8 standard[24];                                  /* FILE_STANDARD_INFO: its byte 21 says "a folder" */
+        if (CALL(fn_GetFileInformationByHandleEx, GetFileInformationByHandleEx)(h, 1, standard, sizeof standard))
+            is_dir = standard[21] != 0;
+        else {                                            /* a device has no such answer */
+            attributes = CALL(fn_GetFileAttributesW, GetFileAttributesW)(w);
+            is_dir = attributes != 0xffffffffu && (attributes & FILE_ATTRIBUTE_DIRECTORY);
+        }
+    }
     /* In any folder, names such as CON and COM1 are devices, and reading one could wait forever. */
     if (!is_dir && CALL(fn_GetFileType, GetFileType)(h) == 2) { CALL(fn_CloseHandle, CloseHandle)(h); return -EACCES; }
+    *out = h;
+    *out_dir = is_dir;
+    return 0;
+}
+
+/* Gives the open file a descriptor. The caller holds `lock` for itself alone. */
+static i64 keep_open(void **iat, struct state *st, HANDLE h, int is_dir, u64 flags, const wchar *w, i64 len) {
     i64 fd = new_fd(st, h, is_dir ? K_DIR : K_FILE, (u32)flags);
     if (fd < 0) { CALL(fn_CloseHandle, CloseHandle)(h); return fd; }
     if (is_dir) {
@@ -358,6 +385,20 @@ static i64 do_open(void **iat, struct state *st, i64 dirfd, const char *path, u6
     return fd;
 }
 
+/* The whole of an open, for a caller that holds `lock` for itself alone. */
+static i64 do_open(void **iat, struct state *st, i64 dirfd, const char *path, u64 flags) {
+    i64 error;
+    const wchar *base = dir_base(st, dirfd, &error);
+    if (error) return error;
+    wchar *w = st->path_a;
+    i64 len = win_path(iat, path, base, w);
+    if (len < 0) return len;
+    HANDLE h;
+    int is_dir;
+    i64 r = open_path(iat, w, flags, &h, &is_dir);
+    return r < 0 ? r : keep_open(iat, st, h, is_dir, flags, w, len);
+}
+
 typedef i32 (API *fn_closesocket)(HANDLE);
 static void close_socket(struct state *st, HANDLE s);
 
@@ -365,10 +406,13 @@ static i64 do_close(void **iat, struct state *st, i64 fd) {
     fd = (i32)fd;
     struct fd *f = fd_of(st, fd);
     if (!f) return -EBADF;
+    void *held = &st->fd_locks[f->lock];
+    CALL(fn_SRWLock, AcquireSRWLockExclusive)(held);      /* until no other thread reads through it */
     if (f->kind == K_SOCKET) close_socket(st, f->handle);
     else if (fd > 2 && f->handle) CALL(fn_CloseHandle, CloseHandle)(f->handle);
     if (f->dir) CALL(fn_VirtualFree, VirtualFree)(f->dir, 0, 0x8000);
     zero(f, sizeof *f);
+    CALL(fn_SRWLock, ReleaseSRWLockExclusive)(held);
     return 0;
 }
 
@@ -558,6 +602,22 @@ static void fill_statx(u8 *out, struct meta *m) {
     wr32(out + 140, (u32)(m->dev & 0xff));
 }
 
+/* Metadata of the path in `w`. Uses no state. */
+static i64 meta_path(void **iat, const wchar *w, u64 flags, struct meta *m) {
+    int may_be_link = (flags & 0x100) && is_link_at(iat, w);   /* AT_SYMLINK_NOFOLLOW */
+    HANDLE h = CALL(fn_CreateFileW, CreateFileW)(w, FILE_READ_ATTRIBUTES, FILE_SHARE_ALL, 0, 3,
+                                                 FILE_FLAG_BACKUP_SEMANTICS | (may_be_link ? FILE_FLAG_OPEN_REPARSE_POINT : 0), 0);
+    if (h == INVALID_HANDLE) return errno_of(CALL(fn_GetLastError, GetLastError)());
+    struct fd tmp;
+    zero(&tmp, sizeof tmp);
+    tmp.handle = h;
+    tmp.kind = K_FILE;
+    i64 r = meta_of(iat, &tmp, m);
+    if (r == 0 && may_be_link && is_link(iat, h)) m->mode = 0120777;
+    CALL(fn_CloseHandle, CloseHandle)(h);
+    return r;
+}
+
 /* Metadata of a path, relative to dirfd; or of dirfd itself with an empty path. */
 static i64 meta_at(void **iat, struct state *st, i64 dirfd, const char *path, u64 flags, struct meta *m) {
     if ((flags & AT_EMPTY_PATH) && path && path[0] == 0) {
@@ -570,18 +630,7 @@ static i64 meta_at(void **iat, struct state *st, i64 dirfd, const char *path, u6
     if (error) return error;
     i64 len = win_path(iat, path, base, st->path_a);
     if (len < 0) return len;
-    int may_be_link = (flags & 0x100) && is_link_at(iat, st->path_a);   /* AT_SYMLINK_NOFOLLOW */
-    HANDLE h = CALL(fn_CreateFileW, CreateFileW)(st->path_a, FILE_READ_ATTRIBUTES, FILE_SHARE_ALL, 0, 3,
-                                                 FILE_FLAG_BACKUP_SEMANTICS | (may_be_link ? FILE_FLAG_OPEN_REPARSE_POINT : 0), 0);
-    if (h == INVALID_HANDLE) return errno_of(CALL(fn_GetLastError, GetLastError)());
-    struct fd tmp;
-    zero(&tmp, sizeof tmp);
-    tmp.handle = h;
-    tmp.kind = K_FILE;
-    i64 r = meta_of(iat, &tmp, m);
-    if (r == 0 && may_be_link && is_link(iat, h)) m->mode = 0120777;
-    CALL(fn_CloseHandle, CloseHandle)(h);
-    return r;
+    return meta_path(iat, st->path_a, flags, m);
 }
 
 typedef i32 (API *fn_SetFileInformationByHandle)(HANDLE, i32, const void *, u32);
@@ -1206,6 +1255,7 @@ static i64 win32(void **iat, struct state *st, i64 nr, struct args *a) {
 /* ------------------------------------------------------------------ the entry */
 
 static i64 call_locked(void **iat, struct state *st, i64 nr, struct args *a);
+static i64 file_call(void **iat, struct state *st, i64 nr, struct args *a);
 
 /* Called by dispatch.S on the thread's Windows stack: `cell` is the runtime's cell (state, TLS
    index), and the import table follows it. */
@@ -1254,9 +1304,163 @@ __attribute__((used, ms_abi)) i64 emulate(i64 nr, struct args *a, void **iat, u6
                          : pipe_vector(iat, &copy, (struct iovec *)A1, A2);
         }
     }
+    i64 r = file_call(iat, st, nr, a);
+    if (r != NOT_MINE) return r;
     CALL(fn_SRWLock, AcquireSRWLockExclusive)(&st->lock);
-    i64 r = call_locked(iat, st, nr, a);
+    r = call_locked(iat, st, nr, a);
     CALL(fn_SRWLock, ReleaseSRWLockExclusive)(&st->lock);
+    return r;
+}
+
+/* The descriptor, with its lock held: it stays what it is until `let_go`. */
+static struct fd *hold(void **iat, struct state *st, i64 fd, void **held) {
+    CALL(fn_SRWLock, AcquireSRWLockShared)(&st->lock);
+    struct fd *f = fd_of(st, fd);
+    if (f) {
+        *held = &st->fd_locks[f->lock];
+        CALL(fn_SRWLock, AcquireSRWLockExclusive)(*held);
+    }
+    CALL(fn_SRWLock, ReleaseSRWLockShared)(&st->lock);
+    return f;
+}
+
+static void let_go(void **iat, void *held) { CALL(fn_SRWLock, ReleaseSRWLockExclusive)(held); }
+
+/* A buffer for one path, or -1: then the call goes the way of the others, one at a time. */
+static i64 scratch_take(void **iat, struct state *st) {
+    for (i64 i = 0; i < SCRATCH; i++) {
+        if (__atomic_exchange_n(&st->scratch_busy[i], 1, __ATOMIC_ACQUIRE)) continue;
+        if (!st->scratch[i]) st->scratch[i] = CALL(fn_VirtualAlloc, VirtualAlloc)(0, PATH_UNITS * 2, 0x3000, 4);
+        if (st->scratch[i]) return i;
+        __atomic_store_n(&st->scratch_busy[i], 0, __ATOMIC_RELEASE);
+        return -1;
+    }
+    return -1;
+}
+
+static void scratch_give(struct state *st, i64 i) { __atomic_store_n(&st->scratch_busy[i], 0, __ATOMIC_RELEASE); }
+
+/* `path` below `dirfd` as a Windows path in `w`. The descriptor is held only while its folder's path is copied. */
+static i64 path_at(void **iat, struct state *st, i64 dirfd, const char *path, wchar *w) {
+    if ((i32)dirfd == AT_FDCWD) return win_path(iat, path, 0, w);
+    void *held;
+    if (!hold(iat, st, dirfd, &held)) return -EBADF;
+    i64 error, len;
+    const wchar *base = dir_base(st, dirfd, &error);
+    len = error ? error : win_path(iat, path, base, w);
+    let_go(iat, held);
+    return len;
+}
+
+static i64 open_beside(void **iat, struct state *st, i64 dirfd, const char *path, u64 flags) {
+    i64 slot = scratch_take(iat, st);
+    if (slot < 0) return NOT_MINE;
+    wchar *w = st->scratch[slot];
+    HANDLE h;
+    int is_dir;
+    i64 len = path_at(iat, st, dirfd, path, w), r = len;
+    if (len >= 0) r = open_path(iat, w, flags, &h, &is_dir);
+    if (r >= 0) {
+        CALL(fn_SRWLock, AcquireSRWLockExclusive)(&st->lock);
+        r = keep_open(iat, st, h, is_dir, flags, w, len);
+        CALL(fn_SRWLock, ReleaseSRWLockExclusive)(&st->lock);
+    }
+    scratch_give(st, slot);
+    return r;
+}
+
+/* A file or folder leaves the table under `lock` and is closed after it. Its lock is held over both, so no read of
+   another thread is inside its handle when that closes. Everything else closes as before, under `lock`. */
+static i64 close_beside(void **iat, struct state *st, i64 fd) {
+    fd = (i32)fd;
+    CALL(fn_SRWLock, AcquireSRWLockExclusive)(&st->lock);
+    struct fd *f = fd_of(st, fd);
+    if (!f || (f->kind != K_FILE && f->kind != K_DIR)) {
+        i64 r = do_close(iat, st, fd);
+        CALL(fn_SRWLock, ReleaseSRWLockExclusive)(&st->lock);
+        return r;
+    }
+    void *held = &st->fd_locks[f->lock];
+    CALL(fn_SRWLock, AcquireSRWLockExclusive)(held);
+    HANDLE h = f->handle;
+    u8 *dir = f->dir;
+    zero(f, sizeof *f);
+    CALL(fn_SRWLock, ReleaseSRWLockExclusive)(&st->lock);
+    if (fd > 2 && h) CALL(fn_CloseHandle, CloseHandle)(h);
+    if (dir) CALL(fn_VirtualFree, VirtualFree)(dir, 0, 0x8000);
+    let_go(iat, held);
+    return 0;
+}
+
+static i64 stat_beside(void **iat, struct state *st, i64 dirfd, const char *path, u64 flags, struct meta *m) {
+    if ((flags & AT_EMPTY_PATH) && path && path[0] == 0) {
+        void *held;
+        struct fd *f = hold(iat, st, dirfd, &held);
+        if (!f) return -EBADF;
+        i64 r = meta_of(iat, f, m);
+        let_go(iat, held);
+        return r;
+    }
+    i64 slot = scratch_take(iat, st);
+    if (slot < 0) return NOT_MINE;
+    i64 len = path_at(iat, st, dirfd, path, st->scratch[slot]);
+    i64 r = len < 0 ? len : meta_path(iat, st->scratch[slot], flags, m);
+    scratch_give(st, slot);
+    return r;
+}
+
+/* Opening, closing, reading and asking about files: what a program that loads sources does from all of its threads. */
+static i64 file_call(void **iat, struct state *st, i64 nr, struct args *a) {
+    struct meta m;
+    struct fd *f;
+    void *held;
+    i64 r;
+    switch (nr) {
+    case 2: case 257: {                                 /* open, openat */
+        const char *path = (const char *)(nr == 2 ? A0 : A1);
+        if (path && (same_text(path, "/dev/null") || same_text(path, "/etc/hosts") || same_text(path, "/etc/resolv.conf")))
+            return NOT_MINE;
+        return open_beside(iat, st, nr == 2 ? AT_FDCWD : A0, path, (u64)(nr == 2 ? A1 : A2));
+    }
+    case 3:                                             /* close */
+        return close_beside(iat, st, A0);
+    case 4: case 6:                                     /* stat, lstat */
+        if ((r = stat_beside(iat, st, AT_FDCWD, (const char *)A0, nr == 6 ? 0x100 : 0, &m)) < 0) return r;
+        fill_stat((u8 *)A1, &m);
+        return 0;
+    case 262:                                           /* newfstatat */
+        if ((r = stat_beside(iat, st, A0, (const char *)A1, (u64)A3, &m)) < 0) return r;
+        fill_stat((u8 *)A2, &m);
+        return 0;
+    case 332:                                           /* statx */
+        if ((r = stat_beside(iat, st, A0, (const char *)A1, (u64)A2, &m)) < 0) return r;
+        fill_statx((u8 *)A4, &m);
+        return 0;
+    case 0: case 5: case 8: case 17: case 19: case 217: case 295: case 327:
+        break;
+    default:
+        return NOT_MINE;
+    }
+    if (!(f = hold(iat, st, A0, &held))) return -EBADF;
+    switch (nr) {
+    case 0: r = do_read(iat, f, (u8 *)A1, (u64)A2, -1); break;
+    case 17: r = A3 < 0 ? -EINVAL : do_read(iat, f, (u8 *)A1, (u64)A2, A3); break;
+    case 19: r = do_vector(iat, f, (struct iovec *)A1, A2, -1, 0); break;
+    case 295: case 327: r = do_vector(iat, f, (struct iovec *)A1, A2, A3 < 0 ? -1 : A3, 0); break;
+    case 217: r = do_getdents(iat, f, (u8 *)A1, (u64)A2); break;
+    case 5:                                             /* fstat */
+        if ((r = meta_of(iat, f, &m)) == 0) fill_stat((u8 *)A1, &m);
+        break;
+    default:                                            /* lseek */
+        if (f->kind == K_NULL) r = 0;
+        else if (f->kind != K_FILE) r = -ESPIPE;
+        else {
+            i64 to = 0;
+            r = CALL(fn_SetFilePointerEx, SetFilePointerEx)(f->handle, A1, &to, (u32)A2)
+                    ? to : errno_of(CALL(fn_GetLastError, GetLastError)());
+        }
+    }
+    let_go(iat, held);
     return r;
 }
 
@@ -1284,16 +1488,40 @@ static i64 call_locked(void **iat, struct state *st, i64 nr, struct args *a) {
         return -97;
     case 1:                                             /* write */
         if (!(f = fd_of(st, A0))) return -EBADF;
-        return do_write(iat, f, (const u8 *)A1, (u64)A2, -1);
+        {
+            void *held = &st->fd_locks[f->lock];
+            CALL(fn_SRWLock, AcquireSRWLockExclusive)(held);
+            r = do_write(iat, f, (const u8 *)A1, (u64)A2, -1);
+            CALL(fn_SRWLock, ReleaseSRWLockExclusive)(held);
+            return r;
+        }
     case 18:                                            /* pwrite64 */
         if (!(f = fd_of(st, A0))) return -EBADF;
-        return do_write(iat, f, (const u8 *)A1, (u64)A2, A3);
+        {
+            void *held = &st->fd_locks[f->lock];
+            CALL(fn_SRWLock, AcquireSRWLockExclusive)(held);
+            r = do_write(iat, f, (const u8 *)A1, (u64)A2, A3);
+            CALL(fn_SRWLock, ReleaseSRWLockExclusive)(held);
+            return r;
+        }
     case 20:                                            /* writev */
         if (!(f = fd_of(st, A0))) return -EBADF;
-        return do_vector(iat, f, (struct iovec *)A1, A2, -1, 1);
+        {
+            void *held = &st->fd_locks[f->lock];
+            CALL(fn_SRWLock, AcquireSRWLockExclusive)(held);
+            r = do_vector(iat, f, (struct iovec *)A1, A2, -1, 1);
+            CALL(fn_SRWLock, ReleaseSRWLockExclusive)(held);
+            return r;
+        }
     case 296: case 328:                                 /* pwritev, pwritev2 */
         if (!(f = fd_of(st, A0))) return -EBADF;
-        return do_vector(iat, f, (struct iovec *)A1, A2, A3, 1);
+        {
+            void *held = &st->fd_locks[f->lock];
+            CALL(fn_SRWLock, AcquireSRWLockExclusive)(held);
+            r = do_vector(iat, f, (struct iovec *)A1, A2, A3, 1);
+            CALL(fn_SRWLock, ReleaseSRWLockExclusive)(held);
+            return r;
+        }
     case 2:                                             /* open */
         A3 = A2; A2 = A1; A1 = A0; A0 = AT_FDCWD;
         __attribute__((fallthrough));
@@ -1384,18 +1612,22 @@ static i64 call_locked(void **iat, struct state *st, i64 nr, struct args *a) {
     case 76: case 77: {                                 /* truncate, ftruncate */
         HANDLE h;
         i64 opened = -1;
+        void *held = 0;                                 /* a file that is opened here is seen by no other thread */
         if (nr == 76) {
             if ((opened = do_open(iat, st, AT_FDCWD, (const char *)A0, O_WRONLY)) < 0) return opened;
             h = st->fds[opened].handle;
         } else {
             if (!(f = fd_of(st, A0))) return -EBADF;
             h = f->handle;
+            held = &st->fd_locks[f->lock];
         }
         i64 saved = 0;
+        if (held) CALL(fn_SRWLock, AcquireSRWLockExclusive)(held);
         CALL(fn_SetFilePointerEx, SetFilePointerEx)(h, 0, &saved, 1);
         i32 ok = CALL(fn_SetFilePointerEx, SetFilePointerEx)(h, A1, 0, 0) && CALL(fn_SetEndOfFile, SetEndOfFile)(h);
         u32 e = ok ? 0 : CALL(fn_GetLastError, GetLastError)();
         CALL(fn_SetFilePointerEx, SetFilePointerEx)(h, saved, 0, 0);
+        if (held) CALL(fn_SRWLock, ReleaseSRWLockExclusive)(held);
         if (opened >= 0) do_close(iat, st, opened);
         return ok ? 0 : errno_of(e);
     }
@@ -1427,6 +1659,7 @@ static i64 call_locked(void **iat, struct state *st, i64 nr, struct args *a) {
         if (nr == 32) {
             r = new_fd(st, copy, f->kind, f->flags);
             if (r < 0) CALL(fn_CloseHandle, CloseHandle)(copy);
+            else st->fds[r].lock = f->lock;
             return r;
         }
         A1 = (i32)A1;
@@ -1437,6 +1670,7 @@ static i64 call_locked(void **iat, struct state *st, i64 nr, struct args *a) {
         st->fds[A1].handle = copy;
         st->fds[A1].kind = f->kind == K_DIR ? K_FILE : f->kind;
         st->fds[A1].flags = f->flags;
+        st->fds[A1].lock = f->lock;
         return A1;
     }
     case 22: case 293: {                                /* pipe, pipe2 */

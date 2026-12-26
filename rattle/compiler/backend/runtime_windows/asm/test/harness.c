@@ -83,6 +83,77 @@ void __stdcall check_linux_stack(uint64_t *sp) {
     ExitProcess(failures ? 1 : 0);
 }
 
+/* Files whose every word says which file and where: a read that gets the wrong file or place shows. */
+#define MARKED 16
+#define WORDS 16384
+static volatile long torn, lost, raced_reads, closes;
+static char marked_name[MARKED][32];
+static int word_of(unsigned word, unsigned *file, unsigned *at) { *file = word >> 24; *at = word & 0xffffff; return *file < MARKED && *at < WORDS; }
+/* Every word of the block is of one file, one after the other. */
+static int one_piece(const unsigned *block, long long bytes) {
+    unsigned file, at, f, a;
+    if (bytes < 4 || bytes % 4 || !word_of(block[0], &file, &at)) return 0;
+    for (long long i = 1; i < bytes / 4; i++) if (!word_of(block[i], &f, &a) || f != file || a != at + i) return 0;
+    return 1;
+}
+/* Opens, reads in pieces, asks the size, closes: each thread on its own descriptors. */
+static DWORD WINAPI loader(void *which) {
+    set_windows_stack();
+    static __thread unsigned block[1024];
+    for (int turn = 0; turn < 300; turn++) {
+        int file = (int)((long long)which * 7 + turn) % MARKED;
+        unsigned char stx[256], st[144];
+        long long fd = SYS(257, -100, marked_name[file], 0, 0, 0, 0);
+        if (fd < 0) { InterlockedIncrement(&lost); continue; }
+        if (SYS(5, fd, st, 0, 0, 0, 0) != 0 || *(uint64_t*)(st + 48) != WORDS * 4) InterlockedIncrement(&lost);
+        unsigned expect = 0; long long n;
+        while ((n = SYS(0, fd, block, sizeof block, 0, 0, 0)) > 0) {
+            if (!one_piece(block, n) || block[0] != ((unsigned)file << 24 | expect)) InterlockedIncrement(&torn);
+            expect += (unsigned)(n / 4);
+        }
+        if (expect != WORDS) InterlockedIncrement(&lost);
+        if (SYS(332, -100, marked_name[file], 0, 0x7ff, stx, 0) != 0 || *(uint64_t*)(stx + 40) != WORDS * 4) InterlockedIncrement(&lost);
+        if (SYS(3, fd, 0, 0, 0, 0, 0) != 0) InterlockedIncrement(&lost);
+    }
+    return 0;
+}
+/* Reads at offsets through one descriptor while another thread reads on through its duplicate: the position is one. */
+static long long original, duplicate; static volatile long stop_reading;
+static DWORD WINAPI at_offsets(void *u) {
+    set_windows_stack();
+    unsigned block[64];
+    for (unsigned turn = 0; !stop_reading; turn++) {
+        unsigned at = (turn * 977u) % (WORDS - 64);
+        if (SYS(17, original, block, sizeof block, at * 4, 0, 0) != sizeof block || !one_piece(block, sizeof block) || (block[0] & 0xffffff) != at)
+            InterlockedIncrement(&torn);
+    }
+    return 0;
+}
+/* Reads through a descriptor that another thread closes and opens again: each read is a whole piece of one file, or
+   says that there is no such descriptor. */
+static volatile long long contested;
+static DWORD WINAPI reader_of_contested(void *u) {
+    set_windows_stack();
+    static __thread unsigned block[4096];
+    while (!stop_reading) {
+        long long n = SYS(17, contested, block, sizeof block, 0, 0, 0);
+        if (n == -9) continue;
+        if (n != sizeof block || !one_piece(block, n) || (block[0] & 0xffffff) != 0) InterlockedIncrement(&torn);
+        InterlockedIncrement(&raced_reads);
+    }
+    return 0;
+}
+static DWORD WINAPI closer(void *u) {
+    set_windows_stack();
+    for (int turn = 0; turn < 3000; turn++) {
+        SYS(3, contested, 0, 0, 0, 0, 0);
+        long long fd = SYS(257, -100, marked_name[turn % MARKED], 0, 0, 0, 0);
+        if (fd < 0) InterlockedIncrement(&lost); else contested = fd;
+        InterlockedIncrement(&closes);
+    }
+    return 0;
+}
+
 /* Helpers for what two threads do at once. */
 static int big_ends[2]; static volatile long drained;
 static DWORD WINAPI drain(void *u) {
@@ -231,6 +302,108 @@ static DWORD WINAPI tests(void *unused) {
     CHECK(SYS(263, dfd, "b.txt", 0, 0, 0, 0) == 0, "unlinkat a file");
     SYS(3, dfd, 0, 0, 0, 0, 0);
     CHECK(SYS(84, "rt-dir", 0, 0, 0, 0, 0) == 0, "rmdir");
+    /* ---- the rules of paths, links and devices ---- */
+    {
+        SYS(83, "rl", 0755, 0, 0, 0, 0); SYS(83, "rl/in", 0755, 0, 0, 0, 0);
+        long long w = SYS(257, -100, "rl/in/plain", 0x41 | 0x200, 0644, 0, 0); SYS(1, w, "plain", 5, 0, 0, 0); SYS(3, w, 0, 0, 0, 0, 0);
+        unsigned char stx[256], st[144];
+#define TELL(what, call) { long long got = (call); printf("said %s: %lld\n", what, got); fflush(stdout); if (got >= 3) SYS(3, got, 0, 0, 0, 0, 0); }
+#define OPEN(path, flags) SYS(257, -100, path, flags, 0, 0, 0)
+        TELL(".. behind a backslash", OPEN("rl\\..\\rl/in/plain", 0));
+        TELL(".. before a backslash", OPEN("..\\x", 0));
+        TELL(".. between slashes", OPEN("rl/in/../in/plain", 0));
+        TELL("a colon", OPEN("rl/in/plain:stream", 0));
+        TELL("a colon, stat", SYS(4, "rl/in/plain:stream", st, 0, 0, 0, 0));
+        TELL("//host/share", OPEN("//nosuchhost/share/x", 0));
+        TELL("CON", OPEN("CON", 0));
+        TELL("NUL", OPEN("NUL", 0));
+        TELL("COM1", OPEN("COM1", 0));
+        TELL("conin$", OPEN("CONIN$", 0));
+        TELL("folder/CON", OPEN("rl/in/CON", 0));
+        TELL("folder/NUL", OPEN("rl/in/NUL", 0));
+        TELL("folder/nul.txt", OPEN("rl/in/nul.txt", 0));
+        TELL("a missing file", OPEN("rl/in/none", 0));
+        TELL("a missing folder", OPEN("rl/none/none", 0));
+        TELL("a file as a folder", OPEN("rl/in/plain/x", 0));
+        TELL("a folder for reading", OPEN("rl/in", 0));
+        TELL("a folder for writing", OPEN("rl/in", 1));
+        TELL("O_DIRECTORY of a file", OPEN("rl/in/plain", 0x10000));
+        TELL("O_DIRECTORY of nothing", OPEN("rl/in/none", 0x10000));
+        TELL("a name that ends in a slash", OPEN("rl/in/plain/", 0));
+        TELL("a star", OPEN("rl/in/pl*", 0));
+        TELL("an empty path", OPEN("", 0));
+        long long dir = OPEN("rl/in", 0);
+        unsigned char d[2048];
+        long long listed = SYS(217, dir, d, sizeof d, 0, 0, 0);
+        printf("said a folder that was opened plainly lists: %lld\n", listed > 0 ? 1 : listed);
+        printf("said it is a folder: %lld %o\n", SYS(5, dir, st, 0, 0, 0, 0), *(uint32_t*)(st + 24) & 0170000);
+        TELL("openat below it", SYS(257, dir, "plain", 0, 0, 0, 0));
+        TELL("openat below a file", SYS(257, OPEN("rl/in/plain", 0), "x", 0, 0, 0, 0));
+        TELL("openat below no descriptor", SYS(257, 999, "x", 0, 0, 0, 0));
+        SYS(3, dir, 0, 0, 0, 0, 0);
+        /* links: a file's, a folder's, one that leads nowhere */
+        int linked = CreateSymbolicLinkW(L"rl\\link", L"in\\plain", 2) && CreateSymbolicLinkW(L"rl\\to-in", L"in", 3)
+                     && CreateSymbolicLinkW(L"rl\\dangling", L"none", 2);
+        printf("said links could be made: %d\n", linked);
+        if (linked) {
+            TELL("a link, followed", OPEN("rl/link", 0));
+            TELL("a link with O_NOFOLLOW", OPEN("rl/link", 0x20000));
+            TELL("a plain file with O_NOFOLLOW", OPEN("rl/in/plain", 0x20000));
+            TELL("a link with O_NOFOLLOW and O_TRUNC", OPEN("rl/link", 0x20000 | 0x200 | 1));
+            TELL("a folder's link with O_NOFOLLOW", OPEN("rl/to-in", 0x20000));
+            TELL("through a folder's link with O_NOFOLLOW", OPEN("rl/to-in/plain", 0x20000));
+            TELL("a dangling link", OPEN("rl/dangling", 0));
+            TELL("a dangling link with O_NOFOLLOW", OPEN("rl/dangling", 0x20000));
+            printf("said the link's target is whole: %lld %llu\n", SYS(4, "rl/in/plain", st, 0, 0, 0, 0), *(uint64_t*)(st + 48));
+            printf("said stat of a link: %lld %o\n", SYS(4, "rl/link", st, 0, 0, 0, 0), *(uint32_t*)(st + 24) & 0170000);
+            printf("said lstat of a link: %lld %o\n", SYS(6, "rl/link", st, 0, 0, 0, 0), *(uint32_t*)(st + 24) & 0170000);
+            printf("said statx of a link, not followed: %lld %o\n", SYS(332, -100, "rl/link", 0x100, 0x7ff, stx, 0), *(uint16_t*)(stx + 28) & 0170000);
+            printf("said newfstatat of a folder's link: %lld %o\n", SYS(262, -100, "rl/to-in", st, 0, 0, 0), *(uint32_t*)(st + 24) & 0170000);
+            TELL("stat of a dangling link", SYS(4, "rl/dangling", st, 0, 0, 0, 0));
+            TELL("lstat of a dangling link", SYS(6, "rl/dangling", st, 0, 0, 0, 0));
+            DeleteFileW(L"rl\\link"); RemoveDirectoryW(L"rl\\to-in"); DeleteFileW(L"rl\\dangling");
+        }
+        SYS(87, "rl/in/plain", 0, 0, 0, 0, 0); SYS(87, "rl/in/nul.txt", 0, 0, 0, 0, 0); SYS(84, "rl/in", 0, 0, 0, 0, 0); SYS(84, "rl", 0, 0, 0, 0, 0);
+    }
+    /* ---- many threads on files ---- */
+    {
+        static unsigned content[WORDS];
+        for (int f = 0; f < MARKED; f++) {
+            snprintf(marked_name[f], 32, "rt-marked-%d", f);
+            for (unsigned i = 0; i < WORDS; i++) content[i] = (unsigned)f << 24 | i;
+            long long w = SYS(257, -100, marked_name[f], 0x41 | 0x200, 0644, 0, 0); SYS(1, w, content, sizeof content, 0, 0, 0); SYS(3, w, 0, 0, 0, 0, 0);
+        }
+        HANDLE many[12];
+        for (long long i = 0; i < 12; i++) many[i] = CreateThread(0, 1 << 20, loader, (void *)i, 0, 0);
+        WaitForMultipleObjects(12, many, 1, INFINITE);
+        CHECK(torn == 0 && lost == 0, "12 threads open, read, stat and close 3,600 times (%ld torn, %ld lost)", torn, lost);
+        torn = lost = 0;
+        original = SYS(257, -100, marked_name[3], 0, 0, 0, 0); duplicate = SYS(32, original, 0, 0, 0, 0, 0);
+        stop_reading = 0;
+        HANDLE beside = CreateThread(0, 1 << 20, at_offsets, 0, 0, 0);
+        unsigned block[64]; long wrong = 0;
+        for (int round = 0; round < 40; round++) {
+            SYS(8, duplicate, 0, 0, 0, 0, 0);
+            unsigned expect = 0; long long n;
+            while ((n = SYS(0, duplicate, block, sizeof block, 0, 0, 0)) > 0) {
+                if (!one_piece(block, n) || (block[0] & 0xffffff) != expect) wrong++;
+                expect = (block[0] & 0xffffff) + (unsigned)(n / 4);
+            }
+            if (expect != WORDS) wrong++;
+        }
+        stop_reading = 1; WaitForSingleObject(beside, INFINITE);
+        CHECK(wrong == 0 && torn == 0, "reads on through a duplicate beside reads at offsets (%ld wrong, %ld torn)", wrong, torn);
+        SYS(3, original, 0, 0, 0, 0, 0); SYS(3, duplicate, 0, 0, 0, 0, 0);
+        torn = lost = 0; stop_reading = 0;
+        contested = SYS(257, -100, marked_name[0], 0, 0, 0, 0);
+        HANDLE readers[4];
+        for (int i = 0; i < 4; i++) readers[i] = CreateThread(0, 1 << 20, reader_of_contested, 0, 0, 0);
+        HANDLE c = CreateThread(0, 1 << 20, closer, 0, 0, 0);
+        WaitForSingleObject(c, INFINITE); stop_reading = 1; WaitForMultipleObjects(4, readers, 1, INFINITE);
+        CHECK(torn == 0 && lost == 0 && closes == 3000 && raced_reads > 0, "reads beside 3,000 closes and opens (%ld reads, %ld torn, %ld lost)", raced_reads, torn, lost);
+        SYS(3, contested, 0, 0, 0, 0, 0);
+        for (int f = 0; f < MARKED; f++) SYS(87, marked_name[f], 0, 0, 0, 0, 0);
+    }
     int ends[2];
     CHECK(SYS(293, ends, 0, 0, 0, 0, 0) == 0, "pipe2 -> %d %d", ends[0], ends[1]);
     CHECK(SYS(1, ends[1], "through", 7, 0, 0, 0) == 7 && SYS(0, ends[0], buf, 64, 0, 0, 0) == 7, "a pipe carries bytes");
