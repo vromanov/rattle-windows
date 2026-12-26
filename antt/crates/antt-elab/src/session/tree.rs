@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Changed in a fork of github.com/qubitpage/rattle-windows: see NOTICE.
 
 //! The tree of modules (docs/packaging.md §1): which beginning of a `use` path is a module, and
 //! who may name it.

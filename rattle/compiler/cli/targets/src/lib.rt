@@ -1,5 +1,6 @@
 // Copyright 2026 Qubitpage
 // SPDX-License-Identifier: Apache-2.0
+// Changed in a fork of github.com/qubitpage/rattle-windows: see NOTICE.
 
 //! The steps that link, for every target. Those of `cli` are for x86-64 Linux only, and proved; this crate isn't, and nothing that
 //! is proved depends on it.

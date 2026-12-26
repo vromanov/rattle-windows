@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Changed in a fork of github.com/qubitpage/rattle-windows: see NOTICE.
 
 //! One limit on what the PROCESS holds. antt's own limits count what a task
 //! counts for itself: steps, the bytes of its values. What the elaborator's tables, the scope checker,

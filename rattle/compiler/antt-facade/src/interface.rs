@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Changed in a fork of github.com/qubitpage/rattle-windows: see NOTICE.
 
 //! What a check exports: its exported libraries, without opaque bodies, and what they mention of the
 //! others, but for those that later checks share.

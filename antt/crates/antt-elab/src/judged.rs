@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Changed in a fork of github.com/qubitpage/rattle-windows: see NOTICE.
 
 //! THE RECORD OF WHAT WAS JUDGED: by it a check that is asked for many roots visits only those that an edit can have moved.
 //!

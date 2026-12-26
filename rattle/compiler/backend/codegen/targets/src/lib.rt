@@ -1,5 +1,6 @@
 // Copyright 2026 Qubitpage
 // SPDX-License-Identifier: Apache-2.0
+// Changed in a fork of github.com/qubitpage/rattle-windows: see NOTICE.
 
 //! Linking for the targets that no theorem covers: Windows, and Linux, Android, macOS and iOS on ARM64, for which the runtime's and the
 //! program's code is translated first. This is a crate of its own, so that nothing which is proved depends on it.

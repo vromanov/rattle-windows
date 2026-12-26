@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Changed in a fork of github.com/qubitpage/rattle-windows: see NOTICE.
 
 //! The surface front end as the language server sees it (`ide`; `docs/tooling.md`): tokens
 //! colored by the resolution table — operator parts included — go-to-definition and hover from

@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Changed in a fork of github.com/qubitpage/rattle-windows: see NOTICE.
 
 //! Writes an x86-64 Windows executable (PE32+) with the same layout as the ELF one, so that every
 //! address the layout computed stays right. Each section's offset in the file is its address, except

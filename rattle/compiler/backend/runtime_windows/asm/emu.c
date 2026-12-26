@@ -1,3 +1,4 @@
+/* Changed in a fork of github.com/qubitpage/rattle-windows: see NOTICE. */
 /* Rattle Windows runtime: the Linux system calls that std makes, on top of Win32.
  *
  * Compiled with mingw-w64 into position-independent machine code that follows dispatch.S in the

@@ -1,3 +1,4 @@
+/* Changed in a fork of github.com/qubitpage/rattle-windows: see NOTICE. */
 #include <windows.h>
 #include <stdio.h>
 #include <string.h>
