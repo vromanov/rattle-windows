@@ -20,6 +20,7 @@ use std::fs::File;
 use std::io;
 use std::io::Read;
 use std::ops::Range;
+#[cfg(unix)]
 use std::os::unix::fs::FileExt;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -419,5 +420,26 @@ impl Archive for Interface {
 
     fn has_rests(&self) -> bool {
         false
+    }
+}
+
+/// The one call of Unix's `FileExt` that this file makes.
+#[cfg(windows)]
+trait ReadExactAt {
+    fn read_exact_at(&self, to: &mut [u8], at: u64) -> io::Result<()>;
+}
+
+#[cfg(windows)]
+impl ReadExactAt for File {
+    fn read_exact_at(&self, mut to: &mut [u8], mut at: u64) -> io::Result<()> {
+        while !to.is_empty() {
+            match std::os::windows::fs::FileExt::seek_read(self, to, at) {
+                Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+                Ok(n) => (to, at) = (&mut to[n..], at + n as u64),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
     }
 }
