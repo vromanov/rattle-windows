@@ -7,14 +7,13 @@ On Windows it is a DLL beside `rattle.exe`, and this folder holds what the DLL h
 write `antt.shims`, the list of wrappers that the compiler asks for. Then Cargo builds the tree. The paths in
 `Cargo.toml` and in `lib.rs` are those of that tree, so Cargo doesn't build this folder where it lies.
 
-| Here | What it is |
-|---|---|
-| `Cargo.toml`, `Cargo.lock` | the manifest of the DLL, the root of the assembled tree |
-| `lib.rs` | gathers the wrappers, and answers how the disk spells a file's name |
-| `facade/` | the manifest of the facade's sources, `rattle/compiler/antt-facade/src` |
-| `winlibc/` | the part of the `libc` crate that AnTT uses, made of Windows calls, with its tests |
-| `pack/`, `steps/` | the format of a pack and a reader of it, written in Rattle and proved, and the step counter it uses |
-| `mimalloc/` | a stand-in for the allocator that AnTT's command line asks for: Windows' own heap |
+Besides what gathers the wrappers, the DLL has of its own:
+
+- the part of the `libc` crate that AnTT uses, made of Windows calls, with its tests (`winlibc`);
+- the format of a pack and a reader of it, written in Rattle and proved, with the step counter it uses (`pack` and
+  `steps`);
+- a stand-in for the allocator that AnTT's command line asks for: the heap of Windows (`mimalloc`);
+- manifests that make crates of AnTT's facade and of this folder.
 
 A pack is one file that holds the files of a toolchain. The reader that the DLL runs is `winlibc/src/pack.rs`. It is
 written after `pack/src/lib.rt` and reads the same format, but no proof covers it.
