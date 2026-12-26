@@ -551,7 +551,13 @@ static i64 pack_open(void **iat, struct state *st, const wchar *w, i64 len, u64 
     }
     /* A folder: its names in the pack, then those that a step wrote into the folder of the disk, if there is one. */
     HANDLE h = CALL(fn_CreateFileW, CreateFileW)(w, GENERIC_READ, FILE_SHARE_ALL, 0, 3, FILE_FLAG_BACKUP_SEMANTICS, 0);
-    i64 fd = keep_open(iat, st, h == INVALID_HANDLE ? 0 : h, 1, flags, w, len);
+    if (h == INVALID_HANDLE) {
+        /* Only a folder that the disk lacks has the pack's names alone: one that it holds back would lose its own. */
+        u32 why = CALL(fn_GetLastError, GetLastError)();
+        if (why != 2 && why != 3) return errno_of(why);
+        h = 0;
+    }
+    i64 fd = keep_open(iat, st, h, 1, flags, w, len);
     if (fd >= 0) st->fds[fd].datagrams = (u32)node + 1;
     return fd;
 }

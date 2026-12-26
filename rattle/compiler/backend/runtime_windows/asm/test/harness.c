@@ -323,6 +323,17 @@ static int pack_tests(void) {
     fd = SYS(257, -100, path, 0, 0, 0, 0);
     CHECK(n == 4 && SYS(0, fd, text, sizeof text, 0, 0, 0) == 4 && !memcmp(text, "made", 4), "pack: what is written is read back");
     SYS(3, fd, 0, 0, 0, 0, 0);
+    /* a folder that the disk has and doesn't give: the pack's names alone would be a wrong answer */
+    {
+        wchar_t wide[600];
+        snprintf(path, sizeof path, "%s\\external\\a\\b", pack_dir);
+        MultiByteToWideChar(65001, 0, path, -1, wide, 600);
+        HANDLE held = CreateFileW(wide, GENERIC_READ, 0, 0, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, 0);
+        fd = SYS(257, -100, BELOW("a/b"), 0x10000, 0, 0, 0);
+        CHECK(held != INVALID_HANDLE_VALUE && fd < 0, "pack: a folder that the disk holds back is not listed by the pack alone (%lld)", fd);
+        if (fd >= 0) SYS(3, fd, 0, 0, 0, 0, 0);
+        CloseHandle(held);
+    }
 #undef BELOW
     printf("%s: %d failures\n", "pack", failures);
     return failures;
