@@ -14,7 +14,8 @@
 //! | `.idata` | Read, write   | The runtime's cell, the import address table, then what describes it |
 //!
 //! The runtime fills in its own pointers, so the image has no base relocations and loads at any
-//! address. The stack's reserve is all committed, so the runtime never needs to probe it.
+//! address. The stack's reserve in the header is the size of Rattle's main stack, which `prestart.S` reads there. The
+//! Windows stack is its commit, so the runtime never needs to probe it.
 //!
 //! No theorem covers this format yet.
 
@@ -56,9 +57,12 @@ const SUBSYSTEM_CONSOLE: u16 = 3;
 /// High entropy ASLR, dynamic base, no execution of data, aware of terminal services.
 const DLL_CHARACTERISTICS: u16 = 0x8160;
 
-/// The stack that Windows gives the main thread, and by default its own threads in the process. Rattle's code has
-/// another (see `prestart.S`), and this one is for calls into Windows. All of it is committed, so nothing probes it.
+/// The stack that Windows gives the main thread for calls into Windows. All of it is committed, so nothing probes it.
+/// Rattle's code has another.
 pub const MAIN_STACK_BYTES: u64 = 1 << 20;
+
+/// The size of the main stack of Rattle's code, which `prestart.S` takes from the header's reserve.
+pub const RATTLE_STACK_BYTES: u64 = 64 << 20;
 
 const DIRECTORY_COUNT: u32 = 16;
 
@@ -218,8 +222,8 @@ fn first_page(sizes: &Sizes, entry: u64, has_windows: bool, imports: &Imports, i
     put_u32(&mut page, 0); // No checksum.
     put_u16(&mut page, if has_windows { SUBSYSTEM_WINDOWS } else { SUBSYSTEM_CONSOLE });
     put_u16(&mut page, DLL_CHARACTERISTICS);
-    put_u64(&mut page, MAIN_STACK_BYTES); // The stack's reserve and commit are the same.
-    put_u64(&mut page, MAIN_STACK_BYTES);
+    put_u64(&mut page, RATTLE_STACK_BYTES); // The stack's reserve: see the constant.
+    put_u64(&mut page, MAIN_STACK_BYTES); // Its commit.
     put_u64(&mut page, 1 << 20); // The heap, which the runtime doesn't use.
     put_u64(&mut page, PAGE_BYTES);
     put_u32(&mut page, 0);

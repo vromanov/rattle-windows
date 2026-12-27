@@ -11,7 +11,10 @@
         .intel_syntax noprefix
         .include "offsets.inc"
 
-        .set STACK_BYTES, 0x4000000         # 64 MiB, all committed, so that nothing probes it
+        # The size of the main stack is SizeOfStackReserve in the program's own PE header, which the linker writes and
+        # a tool can change in a copy. All of it is committed, so that nothing probes it. It holds STRINGS_BYTES and at
+        # least as much stack again.
+        .set MOST_STACK_BYTES, 0x40000000   # 1 GiB
         .set STRINGS_BYTES, 0x100000        # the top holds the strings: 1 MiB, or as much as they need
         .set ABOVE_PATH, 9216 + 8192        # what Linux's start assumes, and some
         .set CP_UTF8, 65001
@@ -128,7 +131,16 @@ prestart:
         cmp     rax, rcx
         cmovb   rax, rcx
         mov     rsi, rax
-        add     rsi, STACK_BYTES - STRINGS_BYTES        # the whole stack
+        mov     rax, gs:[0x60]              # the process's block, then where its image begins
+        mov     rax, [rax+0x10]
+        mov     ecx, [rax+0x3c]             # where the PE header begins in it
+        mov     rdi, [rax+rcx+0x60]         # SizeOfStackReserve
+        cmp     rdi, 2 * STRINGS_BYTES
+        jb      stack_size
+        cmp     rdi, MOST_STACK_BYTES
+        ja      stack_size
+        add     rsi, rdi
+        sub     rsi, STRINGS_BYTES          # the whole stack
 
         xor     ecx, ecx
         mov     rdx, rsi
@@ -138,7 +150,7 @@ prestart:
         test    rax, rax
         jz      failed
         mov     r12, rax                    # the stack's lowest address
-        lea     r13, [rax+STACK_BYTES-STRINGS_BYTES]    # where the next string goes
+        lea     r13, [rax+rdi-STRINGS_BYTES]            # where the next string goes
         lea     rax, [rax+rsi-ABOVE_PATH]
         mov     [rsp+F_LIMIT], rax          # the strings end before this
 
@@ -297,6 +309,12 @@ failed:
         lea     rax, [rip+failed_title]
         mov     ebx, 1
         jmp     say
+stack_size:
+        lea     rsi, [rip+size_text]
+        mov     edi, offset size_text_end - size_text
+        lea     rax, [rip+failed_title]
+        mov     ebx, 1
+        jmp     say
 old_processor:
         lea     rsi, [rip+old_text]
         mov     edi, offset old_text_end - old_text
@@ -340,6 +358,10 @@ failed_text:
 failed_text_end:
         .byte   0
 failed_title:   .asciz "The program can't start"
+size_text:
+        .ascii  "This program could not start: the size of its stack in its header is not between 2 MiB and 1 GiB.\r\n"
+size_text_end:
+        .byte   0
 old_text:
         .ascii  "This program needs a newer processor, one with AVX2: Intel Core from 2013 on, or AMD Ryzen.\r\n"
 old_text_end:

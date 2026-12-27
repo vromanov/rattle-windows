@@ -230,6 +230,7 @@ static int child_case(const char *name, const char *word) {
     if (!strcmp(name, "start")) {
         if (!strcmp(word, "no-memory")) iat[iat_slot("VirtualAlloc")] = (uint64_t)no_room;
         else if (!strcmp(word, "halves")) halves_wanted = 1;
+        else if (!strncmp(word, "stack=", 6)) stack_wanted = strtoull(word + 6, 0, 10);
         else big_wanted = atoi(word);
         enter_prestart();
         return 2;
@@ -316,6 +317,23 @@ static void start_cases(void) {
     ReadFile(read, said, sizeof said - 1, &got, 0);
     CloseHandle(read);
     CHECK(code == 1 && strstr(said, "could not start"), "start: with no memory for it, it says so (%lld, %lu bytes said)", code, got);
+
+    /* The stack's size in the header: the least and the most that a start takes, and the next ones outside. */
+    static const struct { const char *word; int taken; } sizes[] = {
+        {"child start stack=2097152", 1}, {"child start stack=0", 0}, {"child start stack=2097151", 0},
+        {"child start stack=1073741825", 0},
+    };
+    for (int i = 0; i < 4; i++) {
+        memset(said, 0, sizeof said);
+        got = 0;
+        CreatePipe(&read, &write, 0, 4096);
+        code = end_of(start_again(sizes[i].word, 0, write, 0));
+        CloseHandle(write);
+        ReadFile(read, said, sizeof said - 1, &got, 0);
+        CloseHandle(read);
+        int told = strstr(said, "between 2 MiB and 1 GiB") != 0;
+        CHECK(sizes[i].taken ? code == 0 && !told : code == 1 && told, "%s (%lld, %lu bytes said)", sizes[i].word, code, got);
+    }
 }
 
 static void nul_cases(void) {

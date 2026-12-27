@@ -199,6 +199,8 @@ static DWORD WINAPI client(void *u) {
 static int __stdcall mixed(double a, int b, double c, long long d, int e) { return a == 1.5 && b == 7 && c == -2.25 && d == 1LL << 40 && e == 5; }
 
 static void enter_prestart(void);
+/* The size of the main stack that the start finds in the header of this image, as `coil exe` writes it. */
+static uint64_t stack_wanted = 64ull << 20;
 #include "faults.h"
 #include "rest.h"
 #include "fuzz.h"
@@ -747,8 +749,19 @@ static DWORD WINAPI tests(void *unused) {
     return 2;
 }
 
+/* Writes SizeOfStackReserve into this image's own header, in memory, where the start reads it. */
+static void set_stack_size(uint64_t bytes) {
+    unsigned char *image = (unsigned char *)GetModuleHandleW(0);
+    uint64_t *field = (uint64_t *)(image + *(uint32_t *)(image + 0x3c) + 0x60);
+    DWORD old;
+    VirtualProtect(field, 8, PAGE_READWRITE, &old);
+    *field = bytes;
+    VirtualProtect(field, 8, old, &old);
+}
+
 // The prestart blob, followed by a stub where Linux's start code would be.
 static void enter_prestart(void) {
+    set_stack_size(stack_wanted);
     unsigned char *pre = VirtualAlloc(0, 8192, MEM_COMMIT|MEM_RESERVE, PAGE_EXECUTE_READWRITE);
     memcpy(pre, PRESTART, sizeof PRESTART);
     /* "old" as the argument: asks for what no processor has, to see what an old one says. */
