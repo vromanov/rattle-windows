@@ -1151,14 +1151,16 @@ static i64 delete_read_only(void **iat, const wchar *path) {
 /* MoveFileExW doesn't replace a file that somebody holds open, which Linux does. This renames `path_a` over the file
    `path_b` as POSIX does: the name goes to the new file, and who holds the old one open keeps it. It does nothing if one
    of them holds it against deleting, or if either name is a folder. Returns whether it renamed. */
-static int rename_over(struct state *st, void **iat) {
+/* Where MoveFileExW refuses: over a read-only or open file, and over an empty folder. Returns 0, or why not: a
+   positive number of Windows'. */
+static u32 rename_over(struct state *st, void **iat) {
     u32 from = CALL(fn_GetFileAttributesW, GetFileAttributesW)(st->path_a);
     u32 to = CALL(fn_GetFileAttributesW, GetFileAttributesW)(st->path_b);
-    if (from == 0xffffffff || to == 0xffffffff || ((from | to) & FILE_ATTRIBUTE_DIRECTORY)) return 0;
+    if (from == 0xffffffff || to == 0xffffffff) return 5;       /* 5: what MoveFileExW said */
     HANDLE kernel = CALL(fn_LoadLibraryA, LoadLibraryA)("kernel32.dll");
     fn_SetFileInformationByHandle set =
         (fn_SetFileInformationByHandle)CALL(fn_GetProcAddress, GetProcAddress)(kernel, "SetFileInformationByHandle");
-    if (!set) return 0;
+    if (!set) return 5;
     /* FILE_RENAME_INFO: flags, a handle that stays 0, the name's length in bytes, the name. */
     u8 *info = (u8 *)st->renaming;
     u32 units = 0;
@@ -1170,10 +1172,10 @@ static int rename_over(struct state *st, void **iat) {
     *(u32 *)(info + 16) = units * 2;
     HANDLE h = CALL(fn_CreateFileW, CreateFileW)(st->path_a, 0x00010000 /* DELETE */, FILE_SHARE_ALL, 0, 3,
                                                  FILE_FLAG_BACKUP_SEMANTICS | 0x00200000 /* not through a link */, 0);
-    if (h == (HANDLE)-1) return 0;
-    i32 done = set(h, 22 /* FileRenameInfoEx */, info, 24 + units * 2);
+    if (h == (HANDLE)-1) return 5;
+    u32 why = set(h, 22 /* FileRenameInfoEx */, info, 24 + units * 2) ? 0 : CALL(fn_GetLastError, GetLastError)();
     CALL(fn_CloseHandle, CloseHandle)(h);
-    return done != 0;
+    return why;
 }
 /* Linux' rename puts a folder over an empty folder and a file over a file, and nothing over the other kind. MoveFileExW
    may put a folder over a file, which is then gone, so the two are looked at first. Returns 0 if they may move. */
@@ -2344,7 +2346,11 @@ static i64 call_locked(void **iat, struct state *st, i64 nr, struct args *a) {
         if (replace && (r = same_kind(iat, st)) < 0) return r;
         if (!CALL(fn_MoveFileExW, MoveFileExW)(st->path_a, st->path_b, replace | 2)) {
             u32 e = CALL(fn_GetLastError, GetLastError)();
-            if (!(e == 5 && replace && rename_over(st, iat))) return rename_errno(iat, st, e);
+            if (e == 5 && replace) {
+                u32 why = rename_over(st, iat);
+                if (!why || why == 145) e = why;        /* done, or the folder that is to go isn't empty */
+            }
+            if (e) return rename_errno(iat, st, e);
         }
         return 0;
     }
