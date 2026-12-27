@@ -149,8 +149,9 @@ class Crates:
 
 def counts(said: str, name: str) -> tuple[int, int, int]:
     """The proofs that the store gave, all that it was asked for, and those of it that the kernel refused. `coil` says
-    nothing of a step that asked for none."""
-    line = rf"{name}\.theorem: (\d+) of (\d+) proofs were found earlier[^\n]*?(?:\. (\d+) no longer fitted[^\n]*)?\n"
+    nothing of a step that took none."""
+    line = (rf"{name}\.theorem: (\d+) of (\d+) proofs came from an earlier build and were checked again"
+            r"(?:\. \d+ were searched(?:, (\d+) of them[^\n]*)?)?\n")
     found = re.search(line, said)
     return (int(found[1]), int(found[2]), int(found[3] or 0)) if found else (0, 0, 0)
 
