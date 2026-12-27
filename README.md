@@ -19,7 +19,7 @@ Cargo builds antt.dll, which takes a while: FOLDER/out/dll.log
 FOLDER/out/antt.dll: SHA-256 570e04326059cdb3b4ec92ae05908ee9f736d040a105dd05953c4502ab33787a
 > coil rattle . out
 ...
-the layer: 186 of its cases pass, none fails. fuzz 1: 15145 names (3426 opened), 20000 calls, 0 changes outside the folder
+the layer: 188 of its cases pass, none fails. fuzz 1: 15145 names (3426 opened), 20000 calls, 0 changes outside the folder
 ...
 FOLDER/out/rattle.exe: SHA-256 e5c40c033b0e5deae98454d427da817195f4c944db3fb0c2bd4abf4fdce0ad97
 ```

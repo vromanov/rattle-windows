@@ -27,6 +27,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 The layer that answers Linux's system calls under a program, 23 faults:
 
 - A name means the file with exactly that name: `one.`, `one ` and `one` are three files. Long paths work.
+  Only a name that starts as a device's does costs a question to Windows.
 - `O_APPEND` adds at the end in one step, also across processes, and `F_SETFL` doesn't drop it in silence.
 - A program gets all of its arguments and environment, or says why not.
 - Standard input from `NUL` ends. `current_exe`, the temporary folder and `/dev/null` work.
