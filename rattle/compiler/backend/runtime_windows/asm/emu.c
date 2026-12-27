@@ -223,6 +223,7 @@ static i64 new_fd(struct state *st, HANDLE h, u32 kind, u32 flags) {
 static u64 cstrlen(const char *s) { u64 n = 0; while (s[n]) n++; return n; }
 
 typedef u32 (API *fn_GetFullPathNameW)(const wchar *, u32, wchar *, wchar **);
+typedef u32 (API *fn_GetTempPathW)(u32, wchar *);
 
 static void *of_kernel(void **iat, const char *name) {
     HANDLE kernel = CALL(fn_LoadLibraryA, LoadLibraryA)("kernel32.dll");
@@ -341,7 +342,15 @@ static i64 win_path(void **iat, const char *path, const wchar *base, wchar *out)
         while (is_separator(p[1])) p++;
         /* "/c" or "/c/..." is drive C. "/" alone, or "/x/..." with a longer first part, is the
            current drive's root. */
-        if (is_letter(p[1]) && (p[2] == '/' || p[2] == 0)) {
+        if (starts_with(p + 1, "tmp") && (p[4] == '/' || p[4] == 0)) {
+            /* The user's folder for temporary files, as in Git Bash: std's temp_dir says "/tmp", and Windows has no such
+               folder. A folder \tmp of a drive is "/c/tmp". */
+            fn_GetTempPathW get = (fn_GetTempPathW)of_kernel(iat, "GetTempPathW");
+            u32 m = get ? get(PATH_UNITS - 16, out + 8) : 0;
+            if (!m || m >= PATH_UNITS - 16) return -ENOENT;
+            from = out + 8;
+            p += 4;
+        } else if (is_letter(p[1]) && (p[2] == '/' || p[2] == 0)) {
             drive[0] = (wchar)(p[1] & ~0x20);
             from = drive;
             p += 2;

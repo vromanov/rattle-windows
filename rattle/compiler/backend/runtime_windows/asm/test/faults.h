@@ -417,6 +417,18 @@ static void linux_name_cases(void) {
     put_text("plain", "x");
     CHECK(SYS(89, "plain", self, 100, 0, 0, 0) == -22, "linux: another file is no link");
 
+    static wchar_t was[1000], temp[1100];
+    GetEnvironmentVariableW(L"TMP", was, 1000);
+    GetCurrentDirectoryW(1000, temp);
+    wcscat(temp, L"\\t");
+    CreateDirectoryW(temp, 0);
+    SetEnvironmentVariableW(L"TMP", temp);
+    long long wrote = put_text("/tmp/made", "there"), kind = SYS(4, "/tmp", st, 0, 0, 0, 0);
+    CHECK(wrote == 5 && kind == 0 && (*(unsigned *)(st + 24) & 0170000) == 0040000 && on_disk(L"t\\made") && !strcmp(text_of("/tmp/made"), "there"),
+          "linux: /tmp is the user's folder for temporary files (%lld, %lld)", wrote, kind);
+    CHECK(put_text("/tmpnot/x", "x") == -2 && !on_disk(L"t\\x"), "linux: /tmpnot is not");
+    SYS(87, "/tmp/made", 0, 0, 0, 0, 0);
+    SetEnvironmentVariableW(L"TMP", was);
     leave_case("f-linux");
 }
 
