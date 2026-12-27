@@ -223,6 +223,7 @@ static i64 new_fd(struct state *st, HANDLE h, u32 kind, u32 flags) {
 
 /* ------------------------------------------------------------------ paths */
 static u64 cstrlen(const char *s) { u64 n = 0; while (s[n]) n++; return n; }
+static int same_text(const char *a, const char *b) { while (*a && *a == *b) { a++; b++; } return *a == *b; }
 
 typedef u32 (API *fn_GetFullPathNameW)(const wchar *, u32, wchar *, wchar **);
 typedef u32 (API *fn_GetTempPathW)(u32, wchar *);
@@ -1117,6 +1118,15 @@ static i64 meta_path(void **iat, struct state *st, const wchar *w, u64 flags, st
     return r;
 }
 
+/* /dev/null is NUL here, which no folder holds: a character device that anyone reads and writes. */
+static int null_meta(const char *path, struct meta *m) {
+    if (!path || !same_text(path, "/dev/null")) return 0;
+    zero(m, sizeof *m);
+    m->mode = 0020666;
+    m->nlink = 1;
+    return 1;
+}
+
 /* Metadata of a path, relative to dirfd; or of dirfd itself with an empty path. */
 static i64 meta_at(void **iat, struct state *st, i64 dirfd, const char *path, u64 flags, struct meta *m) {
     if ((flags & AT_EMPTY_PATH) && path && path[0] == 0) {
@@ -1124,6 +1134,7 @@ static i64 meta_at(void **iat, struct state *st, i64 dirfd, const char *path, u6
         if (!f) return -EBADF;
         return meta_of(iat, f, m);
     }
+    if (null_meta(path, m)) return 0;
     i64 error;
     const wchar *base = dir_base(st, dirfd, &error);
     if (error) return error;
@@ -1809,7 +1820,6 @@ static i64 open_resolv(void **iat, struct state *st) {
     return fd;
 }
 
-static int same_text(const char *a, const char *b) { while (*a && *a == *b) { a++; b++; } return *a == *b; }
 
 static void close_socket(struct state *st, HANDLE s) { NET(fn_closesocket, closesocket)(s); }
 
@@ -2090,6 +2100,7 @@ static i64 stat_beside(void **iat, struct state *st, i64 dirfd, const char *path
         let_go(iat, held);
         return r;
     }
+    if (null_meta(path, m)) return 0;
     i64 slot = scratch_take(iat, st);
     if (slot < 0) return NOT_MINE;
     i64 len = path_at(iat, st, dirfd, path, st->scratch[slot]);
@@ -2381,6 +2392,7 @@ static i64 call_locked(void **iat, struct state *st, i64 nr, struct args *a) {
     case 21: case 269: case 439: {                      /* access, faccessat, faccessat2 */
         const wchar *base = nr == 21 ? 0 : dir_base(st, A0, &error);
         if (nr != 21 && error) return error;
+        if (null_meta((const char *)(nr == 21 ? A0 : A1), &m)) return (nr == 21 ? A1 : A2) & 1 ? -EACCES : 0;   /* X_OK */
         if ((r = win_path(iat, (const char *)(nr == 21 ? A0 : A1), base, st->path_a)) < 0) return r;
         if (pack_find(iat, st, st->path_a) >= 0) return (u64)(nr == 21 ? A1 : A2) & 2 ? -EROFS : 0;
         u32 attributes = CALL(fn_GetFileAttributesW, GetFileAttributesW)(st->path_a);
