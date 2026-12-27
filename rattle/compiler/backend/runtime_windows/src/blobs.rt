@@ -7,7 +7,7 @@
 //! Rattle code puts it there first. Regenerate with `winrt/build.sh` after changing the assembly or
 //! the import list.
 //!
-//! Made from sources with SHA-256 bb0dcf574bd80a10752433699424e95ee4831e2fd042301afd0a08768ea2df43
+//! Made from sources with SHA-256 74debea33d1f4e6a8b54d0c9c8f93ce77152951c8c7ac6c51df6ee0a9c7fcf34
 //! (asm/fresh.sh fails when they have changed since).
 
 /// The start before Linux's start code: sets up the Windows stack for system calls, the main stack
