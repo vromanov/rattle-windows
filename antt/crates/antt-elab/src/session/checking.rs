@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Changed in a fork of github.com/qubitpage/rattle-windows: see NOTICE.
 
 //! The checking loop. It keeps the import graph and the order, chooses the module whose turn comes, and does those steps of a module's task ([`super::task`]) that need the graph or the cache.
 
@@ -3336,6 +3337,7 @@ impl<'a> Checking<'a, '_> {
             signatures: Map::default(),
             allow_holes: self.opts.allow_holes,
             stored: self.opts.stored.clone(),
+            stored_by_form: Default::default(),
             given: None,
             search_limit: None,
             fault: self.fault.clone(),

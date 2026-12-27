@@ -81,6 +81,7 @@ impl Elaborating {
             signatures: t.signatures,
             allow_holes: opts.allow_holes,
             stored: opts.stored.clone(),
+            stored_by_form: Default::default(),
             given: None,
             search_limit: None,
             fault,

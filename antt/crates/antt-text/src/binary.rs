@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Changed in a fork of github.com/qubitpage/rattle-windows: see NOTICE.
 
 //! The BINARY form of a sequence of admitted kernel items — what a checked-module artifact's body
 //! holds (antt-elab's `artifact.rs`, docs/packaging.md §4.3a) in place of core text, so that
@@ -47,6 +48,7 @@ use antt_terms::record::RecordSig;
 use antt_terms::syntax::{
     ConRef, DataId, DefId, Draft, Ix, LevelId, Name, RecordId, SortRef, Terms, Tm, TmId, Written,
 };
+use std::borrow::Cow;
 
 // ============================================================================ references
 
@@ -1675,6 +1677,10 @@ trait Receiver {
     }
     /// Item `k` has written this node, for which [`Receiver::shared`] had none.
     fn may_be_shared(&mut self, _k: usize, _node: TmId, _nth: Option<(TmId, u32)>) {}
+    /// The reference to resolve in place of one of the file's table.
+    fn stand_in<'r>(&self, rf: &'r Ref) -> Cow<'r, Ref> {
+        Cow::Borrowed(rf)
+    }
     /// Called for each reference of the file's table as resolved, before any item is read.
     fn external(&self, t: Target) -> Result<(), String>;
     /// The id item `k`, a data declaration, will bear: its boundary terms may name it.
@@ -1721,6 +1727,8 @@ struct Preparing<'g> {
     /// the others, by the first and their number
     again: Map<(TmId, u32), TmId>,
     out: Decoded,
+    /// [`decode_standing_in`]
+    stand_ins: &'g [(String, String)],
 }
 
 fn sum_of(tm: Tm) -> u32 {
@@ -1759,6 +1767,20 @@ impl Preparing<'_> {
 }
 
 impl Receiver for Preparing<'_> {
+    fn stand_in<'r>(&self, rf: &'r Ref) -> Cow<'r, Ref> {
+        let of = |name: &str| {
+            let found = self.stand_ins.iter().find(|it| it.0 == name);
+            found.map(|it| it.1.clone())
+        };
+        let renamed = match rf {
+            Ref::Def(n) => of(n).map(Ref::Def),
+            Ref::Sort(n) => of(n).map(Ref::Sort),
+            Ref::Record(n) => of(n).map(Ref::Record),
+            Ref::Con(sort, con) => of(sort).map(|sort| Ref::Con(sort, con.clone())),
+            _ => None,
+        };
+        renamed.map_or(Cow::Borrowed(rf), Cow::Owned)
+    }
     fn terms(&self) -> &Terms {
         self.g.terms()
     }
@@ -1884,7 +1906,21 @@ pub fn decode(
     bodyless: &Bodyless,
     numbering: Option<Numbering>,
 ) -> Result<Decoded, DecodeError> {
+    decode_standing_in(bytes, g, under, bodyless, numbering, &[])
+}
+
+/// [`decode`], where the bytes name an item as another session does: each pair is such a name and the installed one that
+/// is taken for it. What the terms then say is for the kernel to judge, as with every name.
+pub fn decode_standing_in(
+    bytes: &[u8],
+    g: &mut Globals,
+    under: &str,
+    bodyless: &Bodyless,
+    numbering: Option<Numbering>,
+    stand_ins: &[(String, String)],
+) -> Result<Decoded, DecodeError> {
     let mut rx = Preparing {
+        stand_ins,
         g,
         numbering,
         rests_on: Vec::new(),
@@ -1950,7 +1986,7 @@ fn read_items(
     };
     let mut targets = Vec::with_capacity(tables.refs.len());
     for (i, rf) in tables.refs.iter().enumerate() {
-        let t = resolve(rx.source(), rf)
+        let t = resolve(rx.source(), &rx.stand_in(rf))
             .and_then(|t| rx.external(t).map(|()| t))
             .map_err(|m| r.err(format!("reference {i} of the file's table: {m}")))?;
         targets.push(Some(t));
@@ -2349,6 +2385,7 @@ impl Opened {
             above_new: false,
         };
         let mut rx = Preparing {
+            stand_ins: &[],
             g,
             numbering: None,
             rests_on: Vec::new(),

@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Changed in a fork of github.com/qubitpage/rattle-windows: see NOTICE.
 
 //! The session (spec §1.2): drives one surface file through the phases in declaration order —
 //! lexing, layout, parsing, then scope checking group by group with each group's names entering
@@ -1210,6 +1211,8 @@ struct Elaborating {
     allow_holes: bool,
     /// `CheckOptions::stored`
     stored: Option<std::sync::Arc<dyn crate::stored::StoredProofs>>,
+    /// for the names in a stored body that are another session's
+    stored_by_form: crate::stored::ByForm,
     /// the body from the store for the run under way: the name of its sealed definition, and the term
     given: Option<(std::sync::Arc<str>, antt_terms::syntax::TmId)>,
     /// `StoredProofs::limit` of the search under way
@@ -1341,6 +1344,7 @@ impl Elaborating {
             // (the prelude has no holes)
             allow_holes: false,
             stored: None,
+            stored_by_form: Default::default(),
             given: None,
             search_limit: None,
             fault: TestFault::default(),

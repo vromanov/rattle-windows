@@ -37,3 +37,70 @@ pub trait StoredProofs: Send + Sync + std::fmt::Debug {
     /// Whether the kernel took the body that was held for `name`.
     fn said(&self, name: &str, taken: bool);
 }
+
+/// The installed items by their names without what only the division of a module into pieces puts there. A run that only
+/// checks divides a large module otherwise than one that builds, and a function that is added moves the pieces: a stored
+/// term that names an item as the other run did still means it.
+#[derive(Debug, Default)]
+pub(crate) struct ByForm {
+    /// how many definitions were installed when the names were read
+    read_at: usize,
+    /// none where two names have one form
+    names: std::collections::BTreeMap<String, Option<String>>,
+}
+
+/// `Rattle-m-contracts-'.piece'0_0_0_2.T` and `Rattle-m-contracts.piece'45.T` are both `Rattle-m-contracts.T`.
+fn form(name: &str) -> String {
+    let parts = name.split('.').filter(|it| !it.starts_with("piece'"));
+    let parts = parts.map(|it| it.strip_suffix("-'").unwrap_or(it));
+    parts.collect::<Vec<_>>().join(".")
+}
+
+impl ByForm {
+    fn read(globals: &antt_terms::Globals) -> ByForm {
+        let mut names = std::collections::BTreeMap::new();
+        let mut add = |name: &str| {
+            let form = form(name);
+            if form != name {
+                let unique = names.entry(form).or_insert_with(|| Some(name.to_string()));
+                unique.take_if(|it| it.as_str() != name);
+            }
+        };
+        let defs = globals.defs();
+        defs.iter().flatten().for_each(|it| add(&it.name));
+        let sorts = globals.datas().iter().flatten().flat_map(|it| &it.sorts);
+        sorts.for_each(|it| add(&it.name));
+        globals.records().iter().flatten().for_each(|it| add(&it.name));
+        ByForm {
+            read_at: defs.len(),
+            names,
+        }
+    }
+
+    /// For each item that `bytes` name and none here bears: the one installed name of the same form, if there is one.
+    pub(crate) fn stand_ins(
+        &mut self,
+        globals: &antt_terms::Globals,
+        bytes: &[u8],
+    ) -> Vec<(String, String)> {
+        let here = |it: &str| globals.lookup(it).is_some() || globals.lookup_data(it).is_some();
+        let named = antt_text::binary::names_in(bytes).map(|it| it.1);
+        let mut missing = named.unwrap_or_default();
+        missing.retain(|it| !here(it));
+        let mut found = Vec::new();
+        for name in missing {
+            let form = form(&name);
+            if here(&form) {
+                found.push((name, form));
+                continue;
+            }
+            if !self.names.contains_key(&form) && self.read_at != globals.defs().len() {
+                *self = ByForm::read(globals);
+            }
+            if let Some(Some(stand_in)) = self.names.get(&form) {
+                found.push((name, stand_in.clone()));
+            }
+        }
+        found
+    }
+}

@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Changed in a fork of github.com/qubitpage/rattle-windows: see NOTICE.
 
 //! The core in the session: what it is asked, its door to the kernel, and what the session makes of its answer.
 
@@ -981,8 +982,13 @@ impl Elaborating {
         let store = self.stored.clone()?;
         let bytes = store.find(&name)?;
         let (under, globals) = (self.kernel_prefix.clone(), &mut self.globals);
+        let by_form = &mut self.stored_by_form;
         let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let read = antt_text::binary::decode(&bytes, globals, &under, &Default::default(), None);
+            let stand_ins = by_form.stand_ins(globals, &bytes);
+            let nothing = Default::default();
+            let read = antt_text::binary::decode_standing_in(
+                &bytes, globals, &under, &nothing, None, &stand_ins,
+            );
             let body = read.ok().filter(|it| it.items.len() == 1).and_then(|it| it.bodies.first().copied());
             if body.is_none() {
                 globals.discard_open_terms();
