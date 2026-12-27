@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Changed in a fork of github.com/qubitpage/rattle-windows: see NOTICE.
 
 //! The elaborating session end to end (spec §4 through the kernel's front door): surface source
 //! in, per-declaration verdicts and kernel normal forms out. Every test runs on the kernel's
@@ -1317,10 +1318,12 @@ vma = ma zero (mb (ma (suc zero) me))
     assert_eq!(sorts, [super::own("MA"), super::own("MB")]);
     assert_eq!(params, 1);
     assert_eq!(nf(&in_module, "vma"), "ma zero (mb (ma (suc zero) me))");
-    // a block with no declaration in it (fixity lines only) admits nothing and does not crash
+    // a block with no declaration in it (fixity lines only) admits nothing and does not crash: a fixity line there may name
+    // only an operator of the block (R89)
     let empty = format!("{NAT}abbrev ◌+◌ : ℕ → ℕ → ℕ\n◌+◌ m n = n\nmutual\n  infixl 6 ◌+◌\n");
     let (ok, v) = check(&empty);
-    assert!(ok, "{v:?}");
+    assert!(!ok, "{v:?}");
+    assert_eq!(v.last().expect("the block").2, Some(EK::Scope), "{v:?}");
 }
 
 /// A `mutual` block of DEFINITIONS inside `mod _ (Γ)` (spec §4.12 with matches §11.9 as built): Γ is
