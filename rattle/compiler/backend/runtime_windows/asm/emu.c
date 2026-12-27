@@ -1630,6 +1630,7 @@ static i64 socket_call(void **iat, struct state *st, i64 nr, i64 *a, struct fd *
         r = net_failed(st);
         /* A datagram without an address, on a socket without a peer. */
         if (f->datagrams) r = r == -107 ? -89 : r == -104 ? -111 : r;
+        else if (r == -103) r = -EPIPE;                  /* the peer has closed */
         return r == -110 ? -EAGAIN : r;
     }
     case 0: case 45: {                                  /* read, recvfrom */
