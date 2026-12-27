@@ -16,12 +16,12 @@ compiler, `rattle.exe`, and the checker, `antt.dll`:
 > coil dll . out
 ...
 Cargo builds antt.dll, which takes a while: FOLDER/out/dll.log
-FOLDER/out/antt.dll: SHA-256 e9c7943e5d388125408e82dd581f74560aadb1c30e4ad5dfbff9645936625654
+FOLDER/out/antt.dll: SHA-256 570e04326059cdb3b4ec92ae05908ee9f736d040a105dd05953c4502ab33787a
 > coil rattle . out
 ...
-the layer: 98 of its cases pass, none fails. fuzz 1: 15145 names (2430 opened), 20000 calls, 0 changes outside the folder
+the layer: 186 of its cases pass, none fails. fuzz 1: 15145 names (3426 opened), 20000 calls, 0 changes outside the folder
 ...
-FOLDER/out/rattle.exe: SHA-256 fd3cc0e684e08f2b70f03b4f184550e2deb5539a5566d74fcfa15f62821e3ae8
+FOLDER/out/rattle.exe: SHA-256 e5c40c033b0e5deae98454d427da817195f4c944db3fb0c2bd4abf4fdce0ad97
 ```
 
 `coil` is [Coil](https://github.com/vromanov/rattle-coil), the tool that proves and builds Rattle on Windows. A
