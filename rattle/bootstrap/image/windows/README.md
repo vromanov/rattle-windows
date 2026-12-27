@@ -18,4 +18,6 @@ Besides what gathers the wrappers, the DLL has of its own:
 A pack is one file that holds the files of a toolchain. The reader that the DLL runs is `winlibc/src/pack.rs`. It is
 written after `pack/src/lib.rt` and reads the same format, but no proof covers it.
 
-Test `winlibc` with `cargo test` in its folder. Two of the tests write a pack with `pack/write.py` and need `python`.
+Test `winlibc` with `cargo test` in the `winlibc` folder of the tree that `coil dll` assembled: where the folder
+lies here, Cargo takes the manifest of the Linux image for its workspace. Two of the tests write a pack with
+`pack/write.py` and need `python`.

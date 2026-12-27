@@ -111,8 +111,8 @@ coil prepare FOLDER-THAT-lay-NAMED
 
 ```
 coil all rattle/bootstrap/image/windows        # the pack's reader and the step counter: proofs and planted bugs
-cd rattle\bootstrap\image\windows\winlibc
-cargo test                                     # the stand-in for libc
+cd out\dll-tree\winlibc                         # after coil dll . out
+cargo +nightly-2026-08-15 test                 # the stand-in for libc
 ```
 
 ## News from upstream
