@@ -367,10 +367,51 @@ static void mode_cases(void) {
     leave_case("f-modes");
 }
 
+/* The numbers that std turns into its kinds of errors. */
+static void errno_cases(void) {
+    enter_case("f-errno");
+    put_text("f", "abc");
+    SYS(83, "d", 0755, 0, 0, 0, 0);
+    put_text("d/inside", "x");
+    char byte[8], st[144];
+    long long fd = open_at(-100, "f", 0), r = SYS(1, fd, "z", 1, 0, 0, 0), p = SYS(18, fd, "z", 1, 0, 0, 0);
+    CHECK(r == -9 && p == -9, "errno: write on a descriptor for reading is EBADF (%lld, %lld)", r, p);
+    r = SYS(8, fd, -100, 1, 0, 0, 0);
+    CHECK(r == -22, "errno: a seek before the start is EINVAL (%lld)", r);
+    SYS(3, fd, 0, 0, 0, 0, 0);
+    fd = open_at(-100, "f", 1);
+    r = SYS(0, fd, byte, 1, 0, 0, 0);
+    p = SYS(17, fd, byte, 1, 0, 0, 0);
+    CHECK(r == -9 && p == -9, "errno: read on a descriptor for writing is EBADF (%lld, %lld)", r, p);
+    SYS(3, fd, 0, 0, 0, 0, 0);
+    int ends[2];
+    SYS(22, ends, 0, 0, 0, 0, 0);
+    r = SYS(0, ends[1], byte, 1, 0, 0, 0);
+    p = SYS(1, ends[0], "z", 1, 0, 0, 0);
+    CHECK(r == -9 && p == -9, "errno: so on the wrong end of a pipe (%lld, %lld)", r, p);
+    SYS(3, ends[0], 0, 0, 0, 0, 0); SYS(3, ends[1], 0, 0, 0, 0, 0);
+
+    long long opened = open_at(-100, "f/x", 0), made = open_at(-100, "f/x", 0x241), asked = SYS(4, "f/x", st, 0, 0, 0, 0);
+    long long folder = SYS(83, "f/x/y", 0755, 0, 0, 0, 0), removed = SYS(87, "f/x", 0, 0, 0, 0, 0), listed = open_at(-100, "f/x", 0x10000);
+    CHECK(opened == -20 && made == -20 && asked == -20 && folder == -20 && removed == -20 && listed == -20,
+          "errno: a path through a file is ENOTDIR (%lld, %lld, %lld, %lld, %lld, %lld)", opened, made, asked, folder, removed, listed);
+    r = SYS(82, "f", "f/x", 0, 0, 0, 0);
+    p = SYS(82, "f/x", "g", 0, 0, 0, 0);
+    CHECK(r == -20 && p == -20, "errno: in either name of a rename (%lld, %lld)", r, p);
+    opened = open_at(-100, "none/x", 0); made = open_at(-100, "none/x", 0x241); r = SYS(82, "none", "g", 0, 0, 0, 0);
+    CHECK(opened == -2 && made == -2 && r == -2, "errno: and a folder that isn't there is ENOENT still (%lld, %lld, %lld)", opened, made, r);
+    r = SYS(82, "d", "f", 0, 0, 0, 0);
+    p = SYS(82, "f", "d", 0, 0, 0, 0);
+    CHECK(r == -20 && p == -21, "errno: a folder over a file is ENOTDIR, a file over a folder EISDIR (%lld, %lld)", r, p);
+    CHECK(!strcmp(text_of("f"), "abc") && !strcmp(text_of("d/inside"), "x"), "errno: and both stay as they were (%s, %s)", text_of("f"), text_of("d/inside"));
+    leave_case("f-errno");
+}
+
 static void fault_cases(void) {
     names_cases();
     append_cases();
     start_cases();
     nul_cases();
     mode_cases();
+    errno_cases();
 }
