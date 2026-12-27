@@ -39,14 +39,14 @@ pub trait StoredProofs: Send + Sync + std::fmt::Debug {
 }
 
 /// The installed items by their names without what only the division of a module into pieces puts there. A run that only
-/// checks divides a large module otherwise than one that builds, and a function that is added moves the pieces: a stored
-/// term that names an item as the other run did still means it.
+/// checks divides a large module otherwise than one that builds, and a function that is added can move the pieces: a
+/// stored term that names an item as the other run did still means it.
 #[derive(Debug, Default)]
 pub(crate) struct ByForm {
-    /// how many definitions were installed when the names were read
-    read_at: usize,
-    /// none where two names have one form
-    names: std::collections::BTreeMap<String, Option<String>>,
+    /// up to which id the definitions, the data types and the records have been read
+    read: [usize; 3],
+    /// the names with pieces, by their form; none where two have one form
+    pieced: std::collections::BTreeMap<String, Option<String>>,
 }
 
 /// `Rattle-m-contracts-'.piece'0_0_0_2.T` and `Rattle-m-contracts.piece'45.T` are both `Rattle-m-contracts.T`.
@@ -57,24 +57,36 @@ fn form(name: &str) -> String {
 }
 
 impl ByForm {
-    fn read(globals: &antt_terms::Globals) -> ByForm {
-        let mut names = std::collections::BTreeMap::new();
-        let mut add = |name: &str| {
-            let form = form(name);
-            if form != name {
-                let unique = names.entry(form).or_insert_with(|| Some(name.to_string()));
-                unique.take_if(|it| it.as_str() != name);
-            }
-        };
-        let defs = globals.defs();
-        defs.iter().flatten().for_each(|it| add(&it.name));
-        let sorts = globals.datas().iter().flatten().flat_map(|it| &it.sorts);
-        sorts.for_each(|it| add(&it.name));
-        globals.records().iter().flatten().for_each(|it| add(&it.name));
-        ByForm {
-            read_at: defs.len(),
-            names,
+    fn add(&mut self, name: &str) {
+        let form = form(name);
+        if form != name {
+            let only = self
+                .pieced
+                .entry(form)
+                .or_insert_with(|| Some(name.to_string()));
+            only.take_if(|it| it.as_str() != name);
         }
+    }
+
+    /// The installed name of this form, if exactly one is: a name is never guessed. `has_plain`: an item bears the form
+    /// itself.
+    fn only(&self, form: &str, has_plain: bool) -> Option<String> {
+        match (has_plain, self.pieced.get(form)) {
+            (true, None) => Some(form.to_string()),
+            (false, Some(one)) => one.clone(),
+            _ => None,
+        }
+    }
+
+    /// Takes in what was installed since the last call.
+    fn read(&mut self, globals: &antt_terms::Globals) {
+        let (defs, datas, records) = (globals.defs(), globals.datas(), globals.records());
+        let [def, data, record] = self.read;
+        defs.from(def).flatten().for_each(|it| self.add(&it.name));
+        let sorts = datas.from(data).flatten().flat_map(|it| &it.sorts);
+        sorts.for_each(|it| self.add(&it.name));
+        records.from(record).flatten().for_each(|it| self.add(&it.name));
+        self.read = [defs.len(), datas.len(), records.len()];
     }
 
     /// For each item that `bytes` name and none here bears: the one installed name of the same form, if there is one.
@@ -87,20 +99,40 @@ impl ByForm {
         let named = antt_text::binary::names_in(bytes).map(|it| it.1);
         let mut missing = named.unwrap_or_default();
         missing.retain(|it| !here(it));
-        let mut found = Vec::new();
-        for name in missing {
-            let form = form(&name);
-            if here(&form) {
-                found.push((name, form));
-                continue;
-            }
-            if !self.names.contains_key(&form) && self.read_at != globals.defs().len() {
-                *self = ByForm::read(globals);
-            }
-            if let Some(Some(stand_in)) = self.names.get(&form) {
-                found.push((name, stand_in.clone()));
-            }
+        if !missing.is_empty() {
+            self.read(globals);
         }
-        found
+        let found = missing.into_iter().filter_map(|name| {
+            let form = form(&name);
+            let stand_in = self.only(&form, here(&form))?;
+            Some((name, stand_in))
+        });
+        found.collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ByForm, form};
+
+    #[test]
+    fn a_form_leaves_out_pieces_and_layers() {
+        assert_eq!(
+            form("m-contracts-'.piece'0_0_0_2.T"),
+            form("m-contracts.piece'45.T")
+        );
+        assert_eq!(form("m-contracts.piece'45.T"), "m-contracts.T");
+    }
+
+    #[test]
+    fn a_name_that_fits_two_installed_ones_is_not_taken() {
+        let mut names = ByForm::default();
+        names.add("m.piece'1.T");
+        assert_eq!(names.only("m.T", false), Some("m.piece'1.T".to_string()));
+        assert_eq!(names.only("m.T", true), None, "the plain name fits too");
+        names.add("m.piece'2.T");
+        assert_eq!(names.only("m.T", false), None, "two pieces fit");
+        assert_eq!(names.only("m.U", true), Some("m.U".to_string()));
+        assert_eq!(names.only("m.U", false), None);
     }
 }

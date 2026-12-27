@@ -981,13 +981,13 @@ impl Elaborating {
     fn stored_body(&mut self, name: std::sync::Arc<str>) -> Option<(std::sync::Arc<str>, TmId)> {
         let store = self.stored.clone()?;
         let bytes = store.find(&name)?;
-        let (under, globals) = (self.kernel_prefix.clone(), &mut self.globals);
-        let by_form = &mut self.stored_by_form;
+        let (globals, by_form) = (&mut self.globals, &mut self.stored_by_form);
         let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let stand_ins = by_form.stand_ins(globals, &bytes);
             let nothing = Default::default();
+            // (under no module's name: the stored item's own carries the number of a piece, which can have moved)
             let read = antt_text::binary::decode_standing_in(
-                &bytes, globals, &under, &nothing, None, &stand_ins,
+                &bytes, globals, "", &nothing, None, &stand_ins,
             );
             let body = read.ok().filter(|it| it.items.len() == 1).and_then(|it| it.bodies.first().copied());
             if body.is_none() {

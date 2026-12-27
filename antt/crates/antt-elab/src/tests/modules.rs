@@ -12860,6 +12860,7 @@ fn editor_products_only_when_recording_info() {
                     implicits_shown: false,
                     no_advice: false,
                     for_a_report: false,
+                    stored: None,
                     folds: None,
                     heads: None,
                     parts_of_the_goal: Vec::new(),
