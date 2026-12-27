@@ -216,6 +216,8 @@ sys_madvise:                                # madvise(addr, len, advice)
         jne     ret_zero
         mov     ebx, 1
         call    decommit
+        cmp     ebx, 2
+        je      ret_enomem
         jmp     ret_zero
 
 # Helpers called from the frame keep 40 bytes of their own, so that a Windows function's shadow
@@ -253,6 +255,9 @@ decommit:
         mov     r8d, 0x1000                 # MEM_COMMIT
         mov     r9d, 4
         call    [r15+IAT_VirtualAlloc]
+        test    rax, rax
+        jnz     3f
+        mov     ebx, 2                      # the pages are gone, and the caller must hear of it
 3:      mov     r12, r14
         jmp     2b
 4:      add     rsp, 40

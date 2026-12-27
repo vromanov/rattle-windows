@@ -478,6 +478,24 @@ static void flush_cases(void) {
     leave_case("f-flush");
 }
 
+static LPVOID WINAPI no_commit(LPVOID at, SIZE_T size, DWORD type, DWORD protect) {
+    if (type == MEM_COMMIT) return 0;
+    return VirtualAlloc(at, size, type, protect);
+}
+
+/* madvise gives the pages back and takes them again: if it can't, they can't be touched, and it says so. */
+static void advise_cases(void) {
+    long long at = SYS(9, 0, 1 << 20, 3, 0x22, -1, 0);
+    int slot = iat_slot("VirtualAlloc");
+    uint64_t real = iat[slot];
+    long long good = SYS(28, at, 65536, 4, 0, 0, 0);
+    iat[slot] = (uint64_t)no_commit;
+    long long bad = SYS(28, at, 65536, 4, 0, 0, 0);
+    iat[slot] = real;
+    CHECK(good == 0 && bad == -12, "advise: pages that can't be taken again are an error (%lld, %lld)", good, bad);
+    SYS(11, at, 1 << 20, 0, 0, 0, 0);
+}
+
 static void fault_cases(void) {
     names_cases();
     append_cases();
@@ -488,4 +506,5 @@ static void fault_cases(void) {
     linux_name_cases();
     surrogate_cases();
     flush_cases();
+    advise_cases();
 }
