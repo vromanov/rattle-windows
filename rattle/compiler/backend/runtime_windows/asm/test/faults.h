@@ -162,19 +162,20 @@ static void names_cases(void) {
 
 /* This program again with these words, in this folder: a case that needs a process of its own. Its lines come out among
    ours, and `input` is its standard input. */
-static HANDLE start_again(const char *words, HANDLE input, char *block) {
-    char program[MAX_PATH], line[MAX_PATH + 200];
-    GetModuleFileNameA(0, program, MAX_PATH);
-    snprintf(line, sizeof line, "\"%s\" %s", program, words);
-    STARTUPINFOA start = {sizeof start};
+static HANDLE start_again(const char *words, HANDLE input, HANDLE errors, wchar_t *block) {
+    wchar_t program[MAX_PATH], line[MAX_PATH + 200];
+    GetModuleFileNameW(0, program, MAX_PATH);
+    swprintf(line, MAX_PATH + 200, L"\"%ls\" %hs", program, words);
+    STARTUPINFOW start = {sizeof start};
     PROCESS_INFORMATION made;
     HANDLE self = GetCurrentProcess();
     start.dwFlags = STARTF_USESTDHANDLES;
     DuplicateHandle(self, GetStdHandle(STD_OUTPUT_HANDLE), self, &start.hStdOutput, 0, TRUE, DUPLICATE_SAME_ACCESS);
-    start.hStdError = start.hStdOutput;
+    start.hStdError = errors ? errors : start.hStdOutput;
     start.hStdInput = input;
     if (input) SetHandleInformation(input, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
-    int ok = CreateProcessA(program, line, 0, 0, TRUE, 0, block, 0, &start, &made);
+    if (errors) SetHandleInformation(errors, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+    int ok = CreateProcessW(program, line, 0, 0, TRUE, CREATE_UNICODE_ENVIRONMENT, block, 0, &start, &made);
     CloseHandle(start.hStdOutput);
     if (!ok) { printf("FAIL cannot start %s\n", words); failures++; return 0; }
     CloseHandle(made.hThread);
@@ -191,8 +192,30 @@ static long long end_of(HANDLE process) {
     return code;
 }
 
+/* Where `name` lies in the table of imports that the layer is given, so that a case can put a function there that fails. */
+static int iat_slot(const char *name) {
+    int slot = 0, dll = 0;
+    for (int i = 0; i < IMPORT_COUNT; i++, slot++) {
+        if (IMPORTS[i].dll != dll) { slot++; dll = IMPORTS[i].dll; }
+        if (!strcmp(IMPORTS[i].name, name)) return slot;
+    }
+    printf("FAIL no import %s\n", name); failures++;
+    return 0;
+}
+
+static LPVOID WINAPI no_room(LPVOID at, SIZE_T size, DWORD type, DWORD protect) {
+    if (size >= 32 << 20) return 0;
+    return VirtualAlloc(at, size, type, protect);
+}
+
 /* What a process that start_again began does. */
 static int child_case(const char *name, const char *word) {
+    if (!strcmp(name, "start")) {
+        if (!strcmp(word, "no-memory")) iat[iat_slot("VirtualAlloc")] = (uint64_t)no_room;
+        else big_wanted = atoi(word);
+        enter_prestart();
+        return 2;
+    }
     if (!strcmp(name, "append")) {
         char line[32], st[144];
         long long fd = open_at(-100, "log", 0x441);
@@ -208,7 +231,7 @@ static int child_case(const char *name, const char *word) {
 
 static void append_cases(void) {
     enter_case("f-append");
-    HANDLE one = start_again("child append AAAA", 0, 0), two = start_again("child append BBBB", 0, 0);
+    HANDLE one = start_again("child append AAAA", 0, 0, 0), two = start_again("child append BBBB", 0, 0, 0);
     put_text("go", "");
     long long first = end_of(one), second = end_of(two);
     long long fd = open_at(-100, "log", 0), lines = 0, n;
@@ -240,7 +263,38 @@ static void append_cases(void) {
     leave_case("f-append");
 }
 
+/* The environment and the arguments arrive whole, or the program says why it can't start. */
+static void start_cases(void) {
+    wchar_t *mine = GetEnvironmentStringsW();
+    size_t length = 0;
+    while (mine[length]) length += wcslen(mine + length) + 1;
+    wchar_t *block = malloc((length + 40 * 30010 + 1) * sizeof *block);
+    memcpy(block, mine, length * sizeof *block);
+    FreeEnvironmentStringsW(mine);
+    wchar_t *at = block + length;
+    for (int i = 0; i < 40; i++) {
+        at += swprintf(at, 8, L"BIG%02d=", i);
+        for (int k = 0; k < 30000; k++) *at++ = i % 2 ? 0x4e00 : L'v';   /* three bytes of UTF-8, or one */
+        *at++ = 0;
+    }
+    *at = 0;
+    long long code = end_of(start_again("child start 40", 0, 0, block));
+    CHECK(code == 0, "start: 2.4 MiB of environment (%lld)", code);
+    free(block);
+
+    HANDLE read, write;
+    char said[400] = {0};
+    DWORD got = 0;
+    CreatePipe(&read, &write, 0, 4096);
+    code = end_of(start_again("child start no-memory", 0, write, 0));
+    CloseHandle(write);
+    ReadFile(read, said, sizeof said - 1, &got, 0);
+    CloseHandle(read);
+    CHECK(code == 1 && strstr(said, "could not start"), "start: with no memory for it, it says so (%lld, %lu bytes said)", code, got);
+}
+
 static void fault_cases(void) {
     names_cases();
     append_cases();
+    start_cases();
 }

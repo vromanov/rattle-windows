@@ -68,6 +68,7 @@ static void child_main(void) {
 
 static volatile int linux_argc = -1;
 static char linux_seen[512];
+static int big_wanted;                  /* the start case: this many variables BIG00, BIG01, ... must all arrive whole */
 void __stdcall check_linux_stack(uint64_t *sp) {
     linux_argc = (int)sp[0];
     char **argv = (char**)(sp + 1);
@@ -81,6 +82,12 @@ void __stdcall check_linux_stack(uint64_t *sp) {
              (unsigned long long)envp[envc + 1], (unsigned long long)envp[envc + 2],
              (unsigned long long)(((uint64_t*)w)[2] >> 20), (int)(((uint64_t)sp & 15) == 0));
     printf("prestart: %s\n", linux_seen); fflush(stdout);
+    if (big_wanted) {
+        int whole = 0;
+        for (int i = 0; i < envc; i++)
+            if (!strncmp(envp[i], "BIG", 3) && strlen(envp[i]) == 6 + (size_t)((envp[i][4] - '0') % 2 ? 90000 : 30000)) whole++;
+        CHECK(whole == big_wanted, "start: %d of %d variables of 30,000 letters arrive whole", whole, big_wanted);
+    }
     ExitProcess(failures ? 1 : 0);
 }
 
@@ -184,6 +191,7 @@ static DWORD WINAPI client(void *u) {
 }
 static int __stdcall mixed(double a, int b, double c, long long d, int e) { return a == 1.5 && b == 7 && c == -2.25 && d == 1LL << 40 && e == 5; }
 
+static void enter_prestart(void);
 #include "faults.h"
 #include "fuzz.h"
 static int old_wanted; static char **child_words; static unsigned fuzz_count; static uint64_t fuzz_seed;
@@ -708,7 +716,13 @@ static DWORD WINAPI tests(void *unused) {
 
     fault_cases();
 
-    // The prestart blob, followed by a stub where Linux's start code would be.
+    printf("failures before prestart: %d\n", failures); fflush(stdout);
+    enter_prestart();
+    return 2;
+}
+
+// The prestart blob, followed by a stub where Linux's start code would be.
+static void enter_prestart(void) {
     unsigned char *pre = VirtualAlloc(0, 8192, MEM_COMMIT|MEM_RESERVE, PAGE_EXECUTE_READWRITE);
     memcpy(pre, PRESTART, sizeof PRESTART);
     /* "old" as the argument: asks for what no processor has, to see what an old one says. */
@@ -719,11 +733,9 @@ static DWORD WINAPI tests(void *unused) {
     *p++ = 0x48; *p++ = 0x83; *p++ = 0xe4; *p++ = 0xf0;         // and rsp, -16
     *p++ = 0x48; *p++ = 0x83; *p++ = 0xec; *p++ = 0x20;         // sub rsp, 32
     *p++ = 0xff; *p++ = 0xd0;                                    // call rax
-    printf("failures before prestart: %d\n", failures); fflush(stdout);
     void (*entry)(void *) = (void (*)(void *))pre;
     // Enter as Windows would: rcx = the import table (the Rattle prefix's job).
     ((void (*)(void *))entry)(cell);
-    return 2;
 }
 
 int main(int argc, char **argv) {
