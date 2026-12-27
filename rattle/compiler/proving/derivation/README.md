@@ -1,3 +1,4 @@
+<!-- Changed in a fork of github.com/qubitpage/rattle-windows: see NOTICE. -->
 # Derivations
 
 A derivation lists the typing rules that prove a typed body. This crate chooses one from the borrow checker's answer, and `../proof-terms` turns it into goals and a proof. A function's theorem mentions neither, so nothing here is trusted.

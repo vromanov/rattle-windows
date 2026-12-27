@@ -1,3 +1,4 @@
+# Changed in a fork of github.com/qubitpage/rattle-windows: see NOTICE.
 # Rattle Windows runtime: the process's first instructions. Windows calls the entry point with
 # rsp = 8 mod 16. The Rattle prefix has put in rcx the address of the runtime's cell (16 bytes:
 # emu.c's state and the TLS index), which the import address table follows.

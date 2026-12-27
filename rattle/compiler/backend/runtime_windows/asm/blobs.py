@@ -13,6 +13,7 @@ def arr(name, path):
     return f"pub fn {name}() -> Vec<u8> {{\n    vec![\n        " + ",\n        ".join(lines) + ",\n    ]\n}\n"
 blob = '''// Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Changed in a fork of github.com/qubitpage/rattle-windows: see NOTICE.
 
 //! Machine code assembled from `winrt/prestart.S` and `winrt/dispatch.S` (GNU as, Intel syntax). Each
 //! expects in `rcx` the address of the runtime's cell, which the import address table follows; the

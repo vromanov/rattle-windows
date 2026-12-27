@@ -118,7 +118,8 @@ The rest:
 - **The compiler's changes are not proved.** Upstream proves its compiler on Linux. Those proofs were not run on the
   sources of this fork.
 - **The C layer** that answers Linux's system calls on Windows is tested, not proved: `coil rattle` runs its cases
-  and a fuzzer over names and calls before it uses it.
+  and a fuzzer over names and calls before it uses it. It
+  cures 23 faults of the port's layer, which the [changelog](CHANGELOG.md) lists.
 - **The same bytes from any folder** is what the builds are made for. It was not measured for the sources as they are.
 
 ## Limits

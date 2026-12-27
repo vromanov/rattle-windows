@@ -12,9 +12,26 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - `rattle.exe` and `antt.dll` are built on Windows. They import only DLLs that Windows 11 brings.
 - `FILE.exe.map`: where each function of a program that calls DLLs lies.
 - A pack: the checker reads a toolchain's files from one mapped file.
+- With `RATTLE_TIMES` set, `antt.dll` says what the check of each declaration took, in time and in steps.
 
 ### Changed
 
+- The default tactic tries `grind` with the ruleset first, and then `grind_qf`. A trial of eight libraries takes a
+  third fewer checking steps, and no goal that was proved stays open.
 - Calls on files of several threads run beside each other in the layer for Linux's system calls.
 - Each output of a step is written beside its place and then renamed, so no reader sees half a file.
 - On Windows the compiler reads a source file only under its own name.
+
+### Fixed
+
+The layer that answers Linux's system calls under a program, 23 faults:
+
+- A name means the file with exactly that name: `one.`, `one ` and `one` are three files. Long paths work.
+- `O_APPEND` adds at the end in one step, also across processes, and `F_SETFL` doesn't drop it in silence.
+- A program gets all of its arguments and environment, or says why not.
+- Standard input from `NUL` ends. `current_exe`, the temporary folder and `/dev/null` work.
+- Removing and renaming work on read-only and hidden files and onto an empty folder, with Linux's error numbers.
+- Pipes and sockets don't hang or name another error: non-blocking reads, poll, `EPIPE`, a refused datagram.
+- Copies of descriptors do what the first one does, and no window message is dropped.
+- A failed `fsync` or `madvise` is said.
+- A toolchain's pack can't be removed or renamed by the program that reads it.

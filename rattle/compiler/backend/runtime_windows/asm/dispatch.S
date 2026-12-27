@@ -1,3 +1,4 @@
+# Changed in a fork of github.com/qubitpage/rattle-windows: see NOTICE.
 # Rattle Windows runtime: emulates the Linux system calls that Rattle's runtime and std make.
 #
 # Entry (from `linux::call` in runtime_windows):  rax = Linux call number, arguments in rdi, rsi,
