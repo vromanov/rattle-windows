@@ -844,6 +844,8 @@ pub struct Decoded {
     /// per item: its name (a data declaration's first sort)
     pub names: Vec<String>,
     pub data_sigs: Vec<(DataId, DataSig)>,
+    /// the body term of each definition that has one, in the items' order
+    pub bodies: Vec<TmId>,
 }
 
 /// A reference as the reader resolved it: an installed item's id, or a position in this file.
@@ -1814,7 +1816,10 @@ impl Receiver for Preparing<'_> {
             n.first = n.last.min(n.first.saturating_add(1));
         }
         let p = match body {
-            DefBody::Checked(body) => self.g.prepare_definition(&name, &lrefs, ty, body),
+            DefBody::Checked(body) => {
+                self.out.bodies.push(body);
+                self.g.prepare_definition(&name, &lrefs, ty, body)
+            }
             DefBody::Assumed => self.g.prepare_assumed_definition(&name, &lrefs, ty),
             DefBody::Sealed => self.g.prepare_sealed_definition(&name, &lrefs, ty),
             DefBody::Symbol(_) if !lrefs.is_empty() || self.g.terms().get(ty) != Tm::CofType => {
@@ -1895,6 +1900,7 @@ pub fn decode(
             items: Vec::new(),
             names: Vec::new(),
             data_sigs: Vec::new(),
+            bodies: Vec::new(),
         },
     };
     let home = rx.g.set_home(under.len());
@@ -2353,6 +2359,7 @@ impl Opened {
                 items: Vec::new(),
                 names: Vec::new(),
                 data_sigs: Vec::new(),
+                bodies: Vec::new(),
             },
         };
         let home = rx.g.set_home(under.len());

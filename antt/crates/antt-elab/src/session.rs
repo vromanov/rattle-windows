@@ -1208,6 +1208,10 @@ struct Elaborating {
     signatures: Map<Site, String>,
     /// `CheckOptions::allow_holes`: admit a holed definition by its signature alone
     allow_holes: bool,
+    /// `CheckOptions::stored`
+    stored: Option<std::sync::Arc<dyn crate::stored::StoredProofs>>,
+    /// the body from the store for the run under way: the name of its sealed definition, and the term
+    given: Option<(std::sync::Arc<str>, antt_terms::syntax::TmId)>,
     /// a test's fault, if any (`check_with_fault`)
     fault: TestFault,
     /// every panic that was caught while this `Elaborating` elaborated, and gone on from, in order
@@ -1334,6 +1338,8 @@ impl Elaborating {
             signatures: Map::default(),
             // (the prelude has no holes)
             allow_holes: false,
+            stored: None,
+            given: None,
             fault: TestFault::default(),
             caught: Default::default(),
             // (asked of the file that the report is of, and of nothing that it imports)

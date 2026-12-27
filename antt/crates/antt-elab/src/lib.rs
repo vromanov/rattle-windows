@@ -54,6 +54,7 @@ mod evacuate;
 pub mod exports;
 pub mod fillings;
 pub mod fixity;
+pub mod stored;
 pub mod fmt;
 mod habits;
 pub mod hash;

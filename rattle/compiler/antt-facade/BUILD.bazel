@@ -41,6 +41,7 @@ rust_library(
         "checked_folders",
         "definitions",
         "faults",
+        "found",
         "imports",
         "libraries",
         "parsed",

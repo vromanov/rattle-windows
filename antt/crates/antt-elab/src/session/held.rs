@@ -115,6 +115,8 @@ pub(super) fn of_the_text(all: &CheckOptions, its: CheckOptions) -> CheckOptions
 fn loads_by(opts: &CheckOptions) -> Option<Vec<u8>> {
     let CheckOptions {
         // [`of_the_text`]
+        // (a stored proof is checked as a found one is, so it decides nothing that a key stands for)
+        stored: _,
         allow_holes: _,
         implicits_shown: _,
         whole_types: _,

@@ -8,6 +8,7 @@ mod filed;
 pub(crate) mod hashed;
 mod in_place;
 mod renames;
+mod stored;
 mod times;
 
 use std::collections::BTreeMap;
@@ -27,6 +28,7 @@ use antt_elab::passes;
 use antt_elab::plugin::Plugin;
 use antt_elab::plugin::Plugins;
 use antt_elab::plugin::WithPlugins;
+use antt_elab::stored::StoredProofs;
 use antt_elab::project as antt;
 use antt_elab::session::Below;
 use antt_elab::session::Cache;
@@ -193,13 +195,16 @@ fn run(
     let leaves_nothing = matches!(Leaves::of(&project), Leaves::Nothing);
     project.has_few_mounts = leaves_nothing && project.libraries.iter().all(Library::has_no_text);
     let (attempts, folder) = (std::cell::Cell::new(0), std::cell::RefCell::new(cache.clone()));
+    let allowed = || project.axioms.keys().map(RestedOn::whole_name).collect();
+    let stored = stored::Stored::named(allowed).map(Arc::new);
     let begin = |project: &mut Project| {
         attempts.set(attempts.get() + 1);
         if definition_count(&project.libraries) != undivided {
             return Err(fail("a definition was lost in dividing its module".to_string()));
         }
         let below = interfaces.iter().map(|(it, _)| it.clone());
-        let options = options(project, below, &Leaves::of(project), folder.borrow().clone(), threads, stack);
+        let mut options = options(project, below, &Leaves::of(project), folder.borrow().clone(), threads, stack);
+        options.stored = stored.clone().map(|it| it as Arc<dyn StoredProofs>);
         let attempt = Attempt::new(project, options).map_err(fail)?;
         if attempt.has_fault() {
             let cannot = |error| fail(format!("can't use {}: {error}", cache.display()));
@@ -252,6 +257,9 @@ fn run(
         return Err(fail("antt didn't check the project".to_string()));
     };
     times::say(&checked.modules);
+    if let Some(stored) = &stored {
+        stored.end();
+    }
     let Project {
         records,
         reported_alone,

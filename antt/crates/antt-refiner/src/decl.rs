@@ -361,6 +361,14 @@ impl El<'_, '_> {
             let typed = Vec::from_iter(all.iter().map(own));
             self.decls.typed = Vec::from_iter(typed.iter().map(|it| (cx, it.1)));
             let read = match alone {
+                true if self.looks.body_is_given(&self.decls.first) => {
+                    if let DeclKind::Function { clauses, .. } = self.tree[group].kind {
+                        for clause in &self.tree[clauses] {
+                            self.pass_over(clause.body, crate::text::Rule::Given);
+                        }
+                    }
+                    vec![self.mk(Node::Star)]
+                }
                 true => {
                     vec![self.unread(|el| el.body(cx, group, typed[0].1, &el.decls.first.clone()))?]
                 }

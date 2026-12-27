@@ -80,6 +80,8 @@ impl Elaborating {
             prim: Some(t.prim),
             signatures: t.signatures,
             allow_holes: opts.allow_holes,
+            stored: opts.stored.clone(),
+            given: None,
             fault,
             caught: Default::default(),
             block_uses: opts.for_a_report.then(Default::default),
@@ -153,6 +155,8 @@ pub(super) fn key_prefix(opts: &CheckOptions) -> Vec<u8> {
 pub(super) fn key_prefix_under(opts: &CheckOptions, allow_holes: bool) -> Vec<u8> {
     let CheckOptions {
         // (`key_context`'s `types=` holds `note_types`, and a group whose types are recorded saves no record)
+        // (a stored proof is checked as a found one is, so it decides nothing that a key stands for)
+        stored: _,
         record_info: _,
         // nothing of it goes into the cache
         for_a_report: _,

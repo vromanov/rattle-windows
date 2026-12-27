@@ -806,10 +806,16 @@ impl Elaborating {
                     levels,
                     kind,
                     ty,
-                    body,
+                    mut body,
                     ..
                 },
             ) => {
+                if role == Role::Holder
+                    && let Some((name, stored)) = &self.given
+                    && part.name.strip_suffix(".@unfolding") == Some(&**name)
+                {
+                    body = Some(*stored);
+                }
                 let head = (part, id, &levels[..]);
                 let put = self.put_definition(head, (kind, ty, body), cost)?;
                 let Some(def) = put.and_then(|d| self.globals.def(d)) else {
@@ -895,10 +901,33 @@ impl Elaborating {
         let judges = functions && ask == Ask::Whole && !probes.at.is_empty();
         #[cfg(antt_second_reading)]
         let alone = self.read_alone(tk, (group, ask));
+        let proof = (functions && ask == Ask::Whole && !judges)
+            .then(|| self.a_proof_that_may_be_stored(tk, group))
+            .flatten();
+        self.given = proof.clone().and_then(|name| self.stored_body(name));
+        let faults = self.caught.borrow().len();
+        let mut was_given = false;
         let mut ran = match judges {
             true => self.with_bare_probes((tk, group), &mut probes, None).1,
             false => self.run(tk, group, ask, self.allow_holes),
         };
+        if let (Some((name, _)), Some(store)) = (self.given.take(), self.stored.clone()) {
+            // (a fault of the checker with a stored term in it: what it left can't be vouched for)
+            if self.caught.borrow().len() > faults {
+                eprintln!("antt: a fault with the stored proof of {name}: this run ends here");
+                std::process::abort();
+            }
+            let is_taken = ran.told.result.is_ok()
+                && ran.told.unsolved.is_empty()
+                && ran.rows.iter().all(|it| it.0 != KernelRef::Unadmitted);
+            store.said(&name, is_taken);
+            was_given = is_taken;
+            if !is_taken {
+                let in_vain = ran.figs.steps;
+                ran = self.run(tk, group, ask, self.allow_holes);
+                ran.figs.steps.and_those_of(in_vain);
+            }
+        }
         #[cfg(antt_second_reading)]
         self.read_without_flips(tk, (group, ask), &mut ran, alone);
         if judges {
@@ -907,7 +936,76 @@ impl Elaborating {
         if let ScopedKind::Mutual(_) = group.kind {
             declared.was_ahead(tk, group);
         }
+        let searched = (!was_given).then(|| crate::stored::Searched {
+            steps: ran.figs.steps.elaboration,
+            largest_task: ran.figs.steps.largest_task.elaboration,
+        });
         self.take(tk, scope, (group, ask), ran, enter);
+        if let Some(name) = proof {
+            self.keep_the_body(&name, searched);
+        }
+    }
+
+    /// The kernel's name of the group's declaration, if it is a sealed definition whose body the store may hold.
+    fn a_proof_that_may_be_stored(&self, tk: Toks<'_>, group: &Scoped) -> Option<std::sync::Arc<str>> {
+        let store = self.stored.as_ref()?;
+        let is_sealed = group.sealing.opaque && !group.sealing.axiom;
+        let is_one = matches!(group.kind, ScopedKind::Function { .. });
+        (is_sealed && is_one && store.takes(self.kernel_prefix.trim_end_matches('.')))
+            .then(|| self.cx().kernel_name(&group_name(tk, &members_of(group)[0])).into())
+    }
+
+    /// The stored body of `name`, read back against the items that are loaded now. A name that is gone, or bytes that
+    /// are no body: none.
+    fn stored_body(&mut self, name: std::sync::Arc<str>) -> Option<(std::sync::Arc<str>, TmId)> {
+        let store = self.stored.clone()?;
+        let bytes = store.find(&name)?;
+        let (under, globals) = (self.kernel_prefix.clone(), &mut self.globals);
+        let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let read = antt_text::binary::decode(&bytes, globals, &under, &Default::default(), None);
+            let body = read.ok().filter(|it| it.items.len() == 1).and_then(|it| it.bodies.first().copied());
+            if body.is_none() {
+                globals.discard_open_terms();
+            }
+            globals.abandon_prepared();
+            body
+        }));
+        // (a reader that panics may have left the session half made: the run ends, and whoever started it runs again
+        // without the store)
+        let Ok(body) = read else {
+            eprintln!("antt: the stored proof of {name} broke the reader: this run ends here");
+            std::process::abort();
+        };
+        if body.is_none() {
+            store.said(&name, false);
+        }
+        body.map(|body| (name, body))
+    }
+
+    /// Hands the store the body of `name`, if the kernel admitted it and it names no part of its own declaration, which a
+    /// run that reads it back would not have.
+    fn keep_the_body(&self, name: &str, searched: Option<crate::stored::Searched>) {
+        let Some(store) = &self.stored else {
+            return;
+        };
+        let holder = self.globals.lookup(&format!("{name}.@unfolding"));
+        let Some(holder) = holder else {
+            return;
+        };
+        let item = antt_terms::globals::ItemRef::Def(holder);
+        let Ok(bytes) = antt_text::binary::encode(&self.globals, &[item], &|_| None) else {
+            return;
+        };
+        let part = format!("{name}.");
+        let stands_alone = antt_text::binary::names_in(&bytes)
+            .is_ok_and(|(_, others)| !others.iter().any(|it| it.starts_with(&part)));
+        // (what the body mentions stood before this declaration: what that rests on doesn't move any more)
+        let mentions = self.globals.def(holder).map(|it| it.mentions.iter().copied());
+        let session = (&self.globals, &self.table);
+        let under = mentions.map(|it| self.rests_on.axioms(session, it, true));
+        if stands_alone && under.is_some_and(|it| it.iter().all(|it| store.allows(&it.whole_name()))) {
+            store.keep(name, bytes, searched);
+        }
     }
 
     /// A function's signature, read with no body in sight, or why it is refused so. (Not one with an `unfold … in`, whose constants are its run's.)

@@ -87,6 +87,11 @@ pub trait Looks {
     fn clauses_of(&self, _h: u32) -> Option<u32> {
         None
     }
+    /// Whether the host has the body of this definition, proved earlier: the core then writes a stand-in for it and reads no
+    /// text, and the host puts its own term before the kernel, which checks it against the type that the core made.
+    fn body_is_given(&self, _whole: &str) -> bool {
+        false
+    }
     /// Whether a host has built the group, in place of a text.
     fn is_built(&self) -> bool {
         false

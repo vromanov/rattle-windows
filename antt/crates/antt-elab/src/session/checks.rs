@@ -2698,6 +2698,8 @@ pub(crate) fn check_entry_file(
         prim: Some(prim),
         signatures,
         allow_holes: opts.allow_holes,
+        stored: opts.stored.clone(),
+        given: None,
         fault,
         caught: Default::default(),
         block_uses: opts.for_a_report.then(Default::default),

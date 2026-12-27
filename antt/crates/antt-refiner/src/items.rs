@@ -223,7 +223,10 @@ impl<'a> El<'a, '_> {
             Body::Sealed => (2, None),
             Body::Late | Body::Withheld(_) => (4, None),
         };
-        body.inspect(|&body| self.note_closed_type(body, ty, Held::NONE));
+        // (a body that the host gives stands here as a stand-in, of which nothing is to be noted or held to)
+        let given = role == Role::Holder
+            && (whole.strip_suffix(".@unfolding")).is_some_and(|it| self.looks.body_is_given(it));
+        body.filter(|_| !given).inspect(|&body| self.note_closed_type(body, ty, Held::NONE));
         let write = |el: &mut Self, all: &[Tm]| {
             let body = all.get(1).copied();
             (el.items.writer).def(el.m, id, &levels, rank, kind, all[0], body)
@@ -240,7 +243,7 @@ impl<'a> El<'a, '_> {
         let stated = (role != Role::Holder).then_some((levels.len() as u32, rank, kind, ty));
         let shut = role == Role::Holder && !cfg!(any(debug_assertions, antt_audit_read_back));
         self.is_kept(at, |m| {
-            let body = body.filter(|_| !(shut && m.ends_in_a_path(ty)));
+            let body = body.filter(|_| !given && !(shut && m.ends_in_a_path(ty)));
             m.definition_is_kept(id, stated, body)
         })?;
         let plain = matches!(role, Role::Where | Role::Shared | Role::Call);

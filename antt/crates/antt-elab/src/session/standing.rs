@@ -157,6 +157,8 @@ fn key(
 ) -> Digest {
     let CheckOptions {
         // under [`key_prefix`]
+        // (a stored proof is checked as a found one is, so it decides nothing that a key stands for)
+        stored: _,
         limits: _,
         natives: _,
         folds: _,

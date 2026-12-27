@@ -697,6 +697,7 @@ impl Elaborating {
             kernel_prefix: self.kernel_prefix.clone(),
             prim: self.prim,
             allow_holes: self.allow_holes,
+            stored: self.stored.clone(),
             no_advice: self.no_advice,
             by_need: self.loader.is_some(),
             presses: self.ahead.goes_first(),
@@ -994,6 +995,7 @@ struct Round {
     kernel_prefix: String,
     prim: Option<Prim>,
     allow_holes: bool,
+    stored: Option<std::sync::Arc<dyn crate::stored::StoredProofs>>,
     no_advice: bool,
     by_need: bool,
     /// [`Ahead::goes_first`]
@@ -1073,6 +1075,7 @@ impl Round {
     ) -> bool {
         it.kernel_prefix.clone_from(&self.kernel_prefix);
         (it.prim, it.allow_holes) = (self.prim, self.allow_holes);
+        it.stored = self.stored.clone();
         it.no_advice = self.no_advice;
         it.fault = self.fault.clone();
         let (mut no_scope, mut has_begun) = (GlobalTable::default(), false);

@@ -91,6 +91,7 @@ impl Surface {
         let options = session::CheckOptions {
             record_info: true,
             for_a_report: false,
+            stored: None,
             interfaces: crate::interface::Taken::Mounted,
             carry: None,
             session_wanted: false,

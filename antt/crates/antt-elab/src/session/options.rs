@@ -50,6 +50,8 @@ pub struct Computing {
 /// What a caller of [`check_file_with`] wants beyond the verdicts.
 #[derive(Clone, Debug)]
 pub struct CheckOptions {
+    /// proof terms of an earlier run, tried before a search ([`crate::stored`])
+    pub stored: Option<std::sync::Arc<dyn crate::stored::StoredProofs>>,
     /// gather what the editor reads and a batch check does not: the elaborated type at every name
     /// occurrence ([`Checked::info`], a read-back and a print per identifier), the written
     /// signatures of the file, the prelude and the imports that its names lead into ([`Checked::signatures`]), the
@@ -405,6 +407,7 @@ impl CheckOptions {
             normal_form_of: None,
             limits,
             allow_holes: false,
+            stored: None,
             interfaces: Default::default(),
             natives: Default::default(),
             axioms: Default::default(),

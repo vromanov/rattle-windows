@@ -127,6 +127,8 @@ pub enum Rule {
     NeedsACall,
     /// it has gone to the kernel, and was then withdrawn with a try (s4 §4.13)
     Withdrawn,
+    /// a body for which the host has a term of its own, which the kernel checks in its place
+    Given,
     /// the name that an `open` line opens is read, and put where a field of it is used (s4 §4.12)
     OpensAName,
     /// a `use` line that passes on what another passes lists that one's terms (s4 §4.12)

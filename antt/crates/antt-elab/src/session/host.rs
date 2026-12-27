@@ -83,6 +83,8 @@ pub(crate) struct Host<'a> {
     bytes: Appended<Vec<u8>>,
     /// what holds the body that this run owes
     promised: Option<DefId>,
+    /// `Elaborating::given`, by its name
+    given: Option<Arc<str>>,
     /// of the call that ended last
     pub(super) took: std::cell::Cell<u64>,
     /// what stopped the reading apart was no limit
@@ -136,6 +138,7 @@ impl<'a> Host<'a> {
         };
         let (rows, derived, names, bytes, own) = Default::default();
         Host {
+            given: el.given.as_ref().map(|it| it.0.clone()),
             promised: match &el.ahead.turn {
                 ahead::Turn::OnAHand(it, _) => Some(it.held),
                 _ => None,
@@ -168,6 +171,7 @@ impl<'a> Host<'a> {
         let (rows, derived, names, bytes, own) = Default::default();
         Host {
             promised: None,
+            given: None,
             took: Default::default(),
             needs_a_group: Default::default(),
             ast,
@@ -327,6 +331,10 @@ fn at_the_door<T>(recorder: &crate::incr::Recorder, look: impl FnOnce() -> T) ->
 }
 
 impl Looks for Host<'_> {
+    fn body_is_given(&self, whole: &str) -> bool {
+        self.given.as_deref() == Some(whole)
+    }
+
     fn around(&self) -> &Around {
         &self.around
     }

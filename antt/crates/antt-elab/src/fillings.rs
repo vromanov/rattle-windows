@@ -574,6 +574,7 @@ impl Runs<'_, '_> {
         let opts = CheckOptions {
             record_info: false,
             implicits_shown: false,
+            stored: None,
             no_advice: false,
             for_a_report: false,
             folds: None,
