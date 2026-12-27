@@ -210,6 +210,16 @@ static LPVOID WINAPI no_room(LPVOID at, SIZE_T size, DWORD type, DWORD protect) 
 
 /* What a process that start_again began does. */
 static int child_case(const char *name, const char *word) {
+    if (!strcmp(name, "nul")) {
+        char got[16], st[144], termios[64];
+        long long n = SYS(0, 0, got, sizeof got, 0, 0, 0), tty = SYS(16, 0, 0x5401, termios, 0, 0, 0);
+        CHECK(n == 0, "nul: reading NUL as standard input gives the end (%lld)", n);
+        CHECK(SYS(5, 0, st, 0, 0, 0, 0) == 0 && (*(unsigned *)(st + 24) & 0170000) == 0020000 && tty == -25 && SYS(8, 0, 0, 0, 0, 0, 0) == 0,
+              "nul: it is a character device, no terminal, and seeks (%lld)", tty);
+        long long copy = SYS(32, 0, 0, 0, 0, 0, 0);
+        CHECK(copy >= 3 && SYS(0, copy, got, sizeof got, 0, 0, 0) == 0 && SYS(8, copy, 0, 0, 0, 0, 0) == 0, "nul: and so is its copy (%lld)", copy);
+        return failures != 0;
+    }
     if (!strcmp(name, "start")) {
         if (!strcmp(word, "no-memory")) iat[iat_slot("VirtualAlloc")] = (uint64_t)no_room;
         else big_wanted = atoi(word);
@@ -293,8 +303,16 @@ static void start_cases(void) {
     CHECK(code == 1 && strstr(said, "could not start"), "start: with no memory for it, it says so (%lld, %lu bytes said)", code, got);
 }
 
+static void nul_cases(void) {
+    HANDLE nul = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, 0, OPEN_EXISTING, 0, 0);
+    long long code = end_of(start_again("child nul -", nul, 0, 0));
+    CloseHandle(nul);
+    CHECK(code == 0, "nul: standard input from NUL (%lld)", code);
+}
+
 static void fault_cases(void) {
     names_cases();
     append_cases();
     start_cases();
+    nul_cases();
 }

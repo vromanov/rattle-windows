@@ -115,6 +115,7 @@ struct fd {
     u32 datagrams;      /* a socket of datagrams */
     u32 lock;           /* which of `fd_locks` guards this one: descriptors that share a file object share it */
     u32 packed;         /* a folder of the pack: how many of its names the listing has given */
+    u32 device;         /* a character device that isn't a console: NUL, a serial port */
 };
 
 #define EVENTS 1024
@@ -177,8 +178,13 @@ static struct state *init(void **iat, u64 *cell) {
         HANDLE h = CALL(fn_GetStdHandle, GetStdHandle)((u32)(-10 - (i32)i));
         st->fds[i].handle = h;
         u32 type = h ? CALL(fn_GetFileType, GetFileType)(h) : 0;
+        /* NUL is a character device as a console is, and only a console has a mode. ReadFile and WriteFile serve the other
+           devices: they are read as a pipe is, and reading NUL gives the end. */
+        u32 mode;
+        int console = type == 2 && (CALL(fn_GetConsoleMode, GetConsoleMode)(h, &mode) || CALL(fn_GetLastError, GetLastError)() == 5);
+        st->fds[i].device = type == 2 && !console;
         /* A program with windows has no standard streams: like /dev/null then. */
-        st->fds[i].kind = !h || h == (HANDLE)(i64)-1 ? K_NULL : type == 2 ? K_CONSOLE : type == 3 ? K_PIPE : K_FILE;
+        st->fds[i].kind = !h || h == (HANDLE)(i64)-1 ? K_NULL : console ? K_CONSOLE : type == 2 || type == 3 ? K_PIPE : K_FILE;
         st->fds[i].flags = i == 0 ? 0 : O_WRONLY;
         st->fds[i].lock = 0;       /* the three may be one file object, as with 2>&1 */
     }
@@ -919,7 +925,7 @@ static i64 meta_of(void **iat, struct fd *f, struct meta *m) {
         return 0;
     }
     if (f->kind != K_FILE && f->kind != K_DIR) {
-        m->mode = f->kind == K_CONSOLE || f->kind == K_NULL ? 0020620 : f->kind == K_SOCKET ? 0140777
+        m->mode = f->kind == K_CONSOLE || f->kind == K_NULL || f->device ? 0020620 : f->kind == K_SOCKET ? 0140777
                 : f->kind == K_MEMORY ? 0100444 : 0010600;
         m->size = f->kind == K_MEMORY ? f->dir_used : 0;
         m->nlink = 1;
@@ -1909,7 +1915,7 @@ static i64 file_call(void **iat, struct state *st, i64 nr, struct args *a) {
         if ((r = meta_of(iat, f, &m)) == 0) fill_stat((u8 *)A1, &m);
         break;
     default:                                            /* lseek */
-        if (f->kind == K_NULL) r = 0;
+        if (f->kind == K_NULL || f->device) r = 0;
         else if (f->kind == K_MEMORY && f->datagrams) r = seek_packed(f, A1, A2);
         else if (f->kind != K_FILE) r = -ESPIPE;
         else {
@@ -2006,6 +2012,7 @@ static i64 call_locked(void **iat, struct state *st, i64 nr, struct args *a) {
     case 8: {                                           /* lseek */
         if (!(f = fd_of(st, A0))) return -EBADF;
         if (f->kind == K_NULL) return 0;
+        if (f->device) return 0;
         if (f->kind == K_MEMORY && f->datagrams) return seek_packed(f, A1, A2);
         if (f->kind != K_FILE) return -ESPIPE;
         i64 to = 0;
@@ -2130,7 +2137,7 @@ static i64 call_locked(void **iat, struct state *st, i64 nr, struct args *a) {
         if (nr == 32) {
             r = new_fd(st, copy, f->kind, f->flags);
             if (r < 0) CALL(fn_CloseHandle, CloseHandle)(copy);
-            else st->fds[r].lock = f->lock;
+            else { st->fds[r].lock = f->lock; st->fds[r].device = f->device; }
             return r;
         }
         A1 = (i32)A1;
@@ -2142,6 +2149,7 @@ static i64 call_locked(void **iat, struct state *st, i64 nr, struct args *a) {
         st->fds[A1].kind = f->kind == K_DIR ? K_FILE : f->kind;
         st->fds[A1].flags = f->flags;
         st->fds[A1].lock = f->lock;
+        st->fds[A1].device = f->device;
         return A1;
     }
     case 22: case 293: {                                /* pipe, pipe2 */
