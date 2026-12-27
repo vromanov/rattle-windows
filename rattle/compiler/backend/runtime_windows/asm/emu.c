@@ -118,7 +118,8 @@ struct fd {
     u32 device;         /* a character device that isn't a console: NUL, a serial port */
 };
 
-#define EVENTS 1024
+#define EVENTS 1024                  /* the queue's first size */
+#define EVENTS_MOST (1u << 20)       /* and its last: 32 MiB */
 
 struct event { u64 window, message, wparam, lparam; };
 
@@ -126,8 +127,8 @@ struct state {
     void *lock;                     /* SRWLOCK */
     void **iat;
     void *events_lock;              /* SRWLOCK, for the window procedure's queue */
-    u32 events_head, events_count;
-    struct event events[EVENTS];
+    u32 events_head, events_count, events_room;
+    struct event *events;            /* a ring of events_room, which doubles as it fills */
     u8 *procedure;                  /* the window procedure's thunk */
     HANDLE user32;
     void *procedure_default, *procedure_quit;
@@ -1721,12 +1722,27 @@ struct args { i64 a[6]; };
 
 /* dispatch.S's window_procedure_entry puts r11 in the fifth argument. */
 
+/* Doubles the queue, or gives the first one. Under events_lock. Windows sends more than a program reads in time, and a
+   message that is dropped is a key or a click that never happened. */
+static void more_events(void **iat, struct state *st) {
+    u32 room = st->events_room ? st->events_room * 2 : EVENTS;
+    if (room > EVENTS_MOST) return;
+    struct event *ring = CALL(fn_VirtualAlloc, VirtualAlloc)(0, room * sizeof(struct event), 0x3000, 4);
+    if (!ring) return;
+    for (u32 i = 0; i < st->events_count; i++) ring[i] = st->events[(st->events_head + i) % st->events_room];
+    if (st->events) CALL(fn_VirtualFree, VirtualFree)(st->events, 0, 0x8000);
+    st->events = ring;
+    st->events_room = room;
+    st->events_head = 0;
+}
+
 __attribute__((used, ms_abi)) i64 window_procedure(HANDLE window, u32 message, u64 wparam, i64 lparam,
                                                    struct state *st) {
     void **iat = st->iat;
     CALL(fn_SRWLock, AcquireSRWLockExclusive)(&st->events_lock);
-    if (st->events_count < EVENTS) {
-        struct event *e = &st->events[(st->events_head + st->events_count) % EVENTS];
+    if (st->events_count == st->events_room) more_events(iat, st);
+    if (st->events_count < st->events_room) {
+        struct event *e = &st->events[(st->events_head + st->events_count) % st->events_room];
         e->window = (u64)window;
         e->message = message;
         e->wparam = wparam;
@@ -1787,7 +1803,7 @@ static i64 win32(void **iat, struct state *st, i64 nr, struct args *a) {
             struct event *e = &st->events[st->events_head];
             u8 *out = (u8 *)A0;
             wr64(out, e->window); wr64(out + 8, e->message); wr64(out + 16, e->wparam); wr64(out + 24, e->lparam);
-            st->events_head = (st->events_head + 1) % EVENTS;
+            st->events_head = (st->events_head + 1) % st->events_room;
             st->events_count--;
             got = 1;
         }
