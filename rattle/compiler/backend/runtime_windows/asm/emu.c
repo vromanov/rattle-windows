@@ -48,6 +48,7 @@ typedef i32 (API *fn_WideCharToMultiByte)(u32, u32, const wchar *, i32, char *, 
 typedef u32 (API *fn_GetLastError)(void);
 typedef i32 (API *fn_DuplicateHandle)(HANDLE, HANDLE, HANDLE, HANDLE *, u32, i32, u32);
 typedef HANDLE (API *fn_GetCurrentProcess)(void);
+typedef i32 (API *fn_TerminateProcess)(HANDLE, u32);
 typedef i32 (API *fn_CreatePipe)(HANDLE *, HANDLE *, void *, u32);
 typedef u32 (API *fn_GetCurrentProcessId)(void);
 typedef u32 (API *fn_GetCurrentThreadId)(void);
@@ -702,6 +703,36 @@ static int packed_file(void **iat, struct state *st, const wchar *w) {
     return node >= 0 && pack_entry(st, (u64)node, &e) && !e.kind;
 }
 
+static void say(void **iat, struct state *st, const void *text, u32 length) {
+    u32 put;
+    CALL(fn_WriteFile, WriteFile)(st->fds[2].handle, text, length, &put, 0);
+}
+#define SAY(text) say(iat, st, text, sizeof text - 1)
+
+/* Whoever gives a run a pack counts on it: a stage leaves out the files that the pack holds, and a program that went on
+   without it would say that they are missing, which reads as a fault of what it checks. So it ends at once and says why,
+   with 2, which answers nothing. `error` is Windows', or 0 for a file that is no pack. */
+static NOINLINE void pack_refused(void **iat, struct state *st, const wchar *file, u32 error) {
+    i32 n = CALL(fn_WideCharToMultiByte, WideCharToMultiByte)(65001, 0, file, -1, (char *)st->typed, sizeof st->typed, 0, 0);
+    SAY("error: the pack ");
+    if (n > 1) say(iat, st, st->typed, (u32)n - 1);
+    if (error == 32 || error == 33) {
+        /* In the words of Linux, by which `coil` knows that the program is to be started again. */
+        SAY(" can't be read: Device or resource busy\n");
+    } else if (error) {
+        char digits[10];
+        u32 at = sizeof digits;
+        do digits[--at] = (char)('0' + error % 10); while (error /= 10);
+        SAY(" can't be read: Windows error ");
+        say(iat, st, digits + at, sizeof digits - at);
+        SAY("\n");
+    } else {
+        SAY(" can't be read: it is no pack\n");
+    }
+    CALL(fn_TerminateProcess, TerminateProcess)((HANDLE)(i64)-1, 2);
+    __builtin_unreachable();
+}
+
 /* Maps the pack that the environment names, if it does. */
 static void pack_load(void **iat, struct state *st) {
     HANDLE kernel = CALL(fn_LoadLibraryA, LoadLibraryA)("kernel32.dll");
@@ -715,19 +746,23 @@ static void pack_load(void **iat, struct state *st) {
     wchar file[PACK_PATH], root[PACK_PATH];
     u32 f = GetEnvironmentVariableW(L"RATTLE_PACK", file, PACK_PATH);
     u32 r = GetEnvironmentVariableW(L"RATTLE_PACK_ROOT", root, PACK_PATH);
-    if (!f || f >= PACK_PATH || !r || r >= PACK_PATH) return;
+    if (!f) return;
+    if (f >= PACK_PATH) pack_refused(iat, st, L"of RATTLE_PACK", 206 /* ERROR_FILENAME_EXCED_RANGE */);
+    if (!r || r >= PACK_PATH) pack_refused(iat, st, file, 203 /* ERROR_ENVVAR_NOT_FOUND */);
     const wchar *from = unverbatim(root);
     for (u32 i = 0; (st->pack_root[i] = from[i]) != 0; i++) {}
     HANDLE h = CALL(fn_CreateFileW, CreateFileW)(file, GENERIC_READ, 1 | 4, 0, 3, 0, 0);
-    if (h == INVALID_HANDLE) return;
+    if (h == INVALID_HANDLE) pack_refused(iat, st, file, CALL(fn_GetLastError, GetLastError)());
     u64 size = 0;
-    HANDLE mapping = GetFileSizeEx(h, &size) ? CreateFileMappingW(h, 0, 2, 0, 0, 0) : 0;
+    if (!GetFileSizeEx(h, &size)) pack_refused(iat, st, file, CALL(fn_GetLastError, GetLastError)());
+    if (size < 32) pack_refused(iat, st, file, 0);
+    HANDLE mapping = CreateFileMappingW(h, 0, 2, 0, 0, 0);
+    if (!mapping) pack_refused(iat, st, file, CALL(fn_GetLastError, GetLastError)());
     CALL(fn_CloseHandle, CloseHandle)(h);
-    if (!mapping) return;
     const u8 *view = MapViewOfFile(mapping, 4, 0, 0, 0);
+    if (!view) pack_refused(iat, st, file, CALL(fn_GetLastError, GetLastError)());
     CALL(fn_CloseHandle, CloseHandle)(mapping);
-    if (!view || size < 32) return;
-    for (u32 i = 0; i < 8; i++) if (view[i] != (u8)"RTPACK1"[i]) return;
+    for (u32 i = 0; i < 8; i++) if (view[i] != (u8)"RTPACK1"[i]) pack_refused(iat, st, file, 0);
     st->pack_size = size;
     st->pack = view;
 }
