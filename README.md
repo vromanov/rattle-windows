@@ -50,8 +50,8 @@ You need:
   [its releases](https://github.com/brechtsanders/winlibs_mingw/releases), SHA-256
   `32959c4557378df2766bb0909126ec920df4688c444fd7f8bd0ad3b3ad97d776`. Unpack it so that `mingw64\bin\gcc.exe` lies
   in Coil's home, or name its `mingw64` folder in `COIL_MINGW`;
-- Coil with a toolchain. The toolchain's `rattle.exe` builds the first compiler. **Coil has no release yet**, so today
-  only people who already have one can build;
+- Coil with a toolchain, from [its releases](https://github.com/vromanov/rattle-coil/releases). The toolchain's
+  `rattle.exe` builds the first compiler;
 - 17 GB of free memory, and about 4 GB of free disk on a drive with clusters of 4 KB. Larger clusters cost much
   more, since most files are small: with 1 MiB it is about 145 GB;
 - about 40 minutes, and more than an hour on a busy computer.
