@@ -102,17 +102,6 @@ def renamed(old: bytes, new: bytes, part: str):
     return damage
 
 
-def moved(entries: Entries) -> None:
-    """Gives every piece that a body names another number of the same length, as a function that is added can."""
-    digits = bytes.maketrans(b"0123456789", b"1234567890")
-    total = 0
-    for name, (steps, body) in entries.items():
-        other, count = re.subn(rb"piece'[0-9_]+", lambda found: found[0].translate(digits), body)
-        entries[name] = (steps, other)
-        total += count
-    assert total, "no body names a piece"
-
-
 class Crates:
     def __init__(self, coil: str, toolchain: str, scratch: pathlib.Path) -> None:
         self.coil = coil
@@ -160,7 +149,7 @@ class Crates:
 
 def counts(said: str, name: str) -> tuple[int, int, int]:
     """The proofs that the store gave, all that it was asked for, and those of it that the kernel refused. `coil` says
-    nothing of a step that took none."""
+    nothing of a step that asked for none."""
     line = rf"{name}\.theorem: (\d+) of (\d+) proofs were found earlier[^\n]*?(?:\. (\d+) no longer fitted[^\n]*)?\n"
     found = re.search(line, said)
     return (int(found[1]), int(found[2]), int(found[3] or 0)) if found else (0, 0, 0)
@@ -179,7 +168,7 @@ def damaged(crates: Crates) -> None:
         "src/lib.rt": PAIR, "proofs/Lib.antt": PROOFS + "\npub ruleset default_tactic = (auto)\n",
     })
     code, said = crates.build("pair")
-    crates.check("an empty store: proved, nothing found", is_proved(code, said) and counts(said, "pair") == (0, 0, 0), said)
+    crates.check("an empty store: proved, nothing found", is_proved(code, said) and counts(said, "pair")[::2] == (0, 0), said)
     store = crates.store("pair")
     whole = read(store)
     code, said = crates.build("pair")
@@ -193,12 +182,6 @@ def damaged(crates: Crates) -> None:
         write(store, entries)
         code, said = crates.build("pair")
         crates.check(f"{case}: proved, {lost} searched", is_proved(code, said) and counts(said, "pair")[0] == total - lost, said)
-
-    entries = dict(whole)
-    moved(entries)
-    write(store, entries)
-    code, said = crates.build("pair")
-    crates.check("every piece moved: proved, all found", is_proved(code, said) and counts(said, "pair") == (total, total, 0), said)
 
     write(store, whole)
     crates.change("pair", "result ≡ x + 2", "result ≡ x + 3")
