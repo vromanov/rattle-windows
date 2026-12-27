@@ -1,3 +1,4 @@
+<!-- Changed in a fork of github.com/qubitpage/rattle-windows: see NOTICE. -->
 # The record of attack: AnTT's, and the public record of other systems
 
 `overview.md` has the summary; this page has the rows.

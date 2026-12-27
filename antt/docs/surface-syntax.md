@@ -1,3 +1,4 @@
+<!-- Changed in a fork of github.com/qubitpage/rattle-windows: see NOTICE. -->
 # AnTT surface syntax
 
 *AnTT's elaborator (`elaborator/s1-pipeline.md` names its crates) reads this language and lowers it to the kernel's core. §1 is a page of examples; §2 has the rules that need words; §3 has what is deliberately absent, and eight settled questions. "elaborator §4.13" means `elaborator/s4-…`, and "matches §11.3" means `elaborator/matches/s11.md`. Names follow one convention (types UpperCamelCase, constructors and all else snake case).*

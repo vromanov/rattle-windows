@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Changed in a fork of github.com/qubitpage/rattle-windows: see NOTICE.
 
 //! Types as statements, and numbers as sums over atoms. What has been learned of a value, or of a pair, is kept for the whole call.
 

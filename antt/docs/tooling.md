@@ -1,3 +1,4 @@
+<!-- Changed in a fork of github.com/qubitpage/rattle-windows: see NOTICE. -->
 # Editor tooling and formatter
 
 *What is built, then the design, two requirements on it, and a formatter with the two decisions it needs (ragged, not column-aligned; the OCaml separator convention).*

@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Changed in a fork of github.com/qubitpage/rattle-windows: see NOTICE.
 
 //! `NotYetSupported`: a form that the elaborator does not translate yet. Each finding has a TODO that says what is left to build.
 //! A form that antt refuses by design belongs in [`super::unsupported`].

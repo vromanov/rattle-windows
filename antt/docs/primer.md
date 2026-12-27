@@ -1,3 +1,4 @@
+<!-- Changed in a fork of github.com/qubitpage/rattle-windows: see NOTICE. -->
 # AnTT: a primer for an agent that writes proofs
 
 AnTT is a proof checker: a dependent type theory with Agda-like syntax and a Cartesian cubical core.

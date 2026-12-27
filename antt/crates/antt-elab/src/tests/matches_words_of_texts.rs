@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Changed in a fork of github.com/qubitpage/rattle-windows: see NOTICE.
 
 //! The words of a match's refusals OVER SMALL TEXTS: that they name what the text has, that what they propose can be pasted, that what they advise can be followed, and that a refusal in a
 //! `mutual` block is its own function's. (`matches_words.rs` pins every sentence on samples built by hand; no sample shows whether the data that a real text gives is right.)

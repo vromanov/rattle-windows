@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Changed in a fork of github.com/qubitpage/rattle-windows: see NOTICE.
 
 //! What `omega` says when it proves nothing (spec §4.13, "`omega L`"), through the built binary, over the real
 //! libraries. What it proves stands in `lib/native/src/OmegaExamples.antt`, which is checked with its library.

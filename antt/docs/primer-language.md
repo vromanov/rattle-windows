@@ -1,3 +1,4 @@
+<!-- Changed in a fork of github.com/qubitpage/rattle-windows: see NOTICE. -->
 # AnTT's primer, the fine print of §4: the language
 
 The short form is `primer.md`, beside this page, under the same section numbers.

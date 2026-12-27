@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Changed in a fork of github.com/qubitpage/rattle-windows: see NOTICE.
 
 //! The session's entry below the parser: a module is opened with its import lines, its declaration
 //! groups are submitted one at a time, and it is finished into the report `antt check` prints.

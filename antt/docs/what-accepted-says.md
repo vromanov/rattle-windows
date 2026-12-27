@@ -1,3 +1,4 @@
+<!-- Changed in a fork of github.com/qubitpage/rattle-windows: see NOTICE. -->
 # What "accepted" says, and what the cache adds
 
 The long form of "What a verdict rests on" in `docs/overview.md`. Paths are from AnTT's folder.

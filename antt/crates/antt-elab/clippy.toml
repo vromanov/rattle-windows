@@ -1,5 +1,6 @@
 # Copyright 2026 Anthropic PBC
 # SPDX-License-Identifier: Apache-2.0
+# Changed in a fork of github.com/qubitpage/rattle-windows: see NOTICE.
 
 # A hash table is not walked in table order. One copy of these lines stands in each of
 # the six crates the rule covers (antt-bytes, antt-cli, antt-formats, antt-text, antt-elab, antt; there they are the whole file): clippy

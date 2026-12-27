@@ -1,3 +1,4 @@
+<!-- Changed in a fork of github.com/qubitpage/rattle-windows: see NOTICE. -->
 *Part of the AnTT elaborator specification; [`README.md`](README.md) in this directory is the entry and indexes the chapters.*
 
 ## 4. The bidirectional rules

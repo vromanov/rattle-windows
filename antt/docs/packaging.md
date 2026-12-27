@@ -1,3 +1,4 @@
+<!-- Changed in a fork of github.com/qubitpage/rattle-windows: see NOTICE. -->
 # Libraries, imports and the build
 
 §1 (imports), §2.2 (libraries, the tree of modules, the project file) and §4.3a (the checked-module artifact and the cache) describe AnTT as built.

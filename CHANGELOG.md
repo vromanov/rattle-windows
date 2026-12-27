@@ -21,6 +21,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Changed
 
+- More goals are proved without a proof by hand. `grind` builds records field by field, also nested ones, and reads
+  character and text literals. `cc` and `omega` try again what a spent clock had cut short, `omega` divides a numeral
+  by 0, and `unfold … in` works over the result of a recursive call.
 - The default tactic tries `grind` with the ruleset first, and then `grind_qf`. A trial of eight libraries takes a
   third fewer checking steps, and no goal that was proved stays open.
 - Calls on files of several threads run beside each other in the layer for Linux's system calls.
@@ -29,6 +32,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 
+- Seven ways in which a made-up text could be read otherwise than written, or a verdict could leave something out. They
+  come from the soundness record of [rattle-foundation](https://github.com/rattle-foundation/rattle), whose numbers
+  these are: E172, E269, E291, E302 and R89 for operators, imports and unreadable files, C104 for the axioms of a
+  module that another one passes on whole, C125 for old parts of a check that can't be moved away.
 - A program that is given a pack that it can't open ends with the path and the reason. It went on without it.
 The layer that answers Linux's system calls under a program, 23 faults:
 

@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Changed in a fork of github.com/qubitpage/rattle-windows: see NOTICE.
 
 //! Parts (`crate::carried`): three libraries, each under a plug-in's root and
 //! each checked by a step of its own. `Bb` stands over `Aa`, and `Cc` over `Bb`. The step for `Cc` is handed what the step for

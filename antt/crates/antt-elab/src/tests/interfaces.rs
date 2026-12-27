@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Changed in a fork of github.com/qubitpage/rattle-windows: see NOTICE.
 
 //! Interfaces ([`crate::interface`]): a text fares over them as over the sources, their bytes go by what is shown alone, and what they give up.
 

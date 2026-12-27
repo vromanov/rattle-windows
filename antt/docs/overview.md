@@ -1,3 +1,4 @@
+<!-- Changed in a fork of github.com/qubitpage/rattle-windows: see NOTICE. -->
 # AnTT: the overview
 
 The long form of `README.md`. Paths are from AnTT's folder.

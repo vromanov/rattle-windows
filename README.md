@@ -115,8 +115,9 @@ The DLL itself runs a twin of this reader written in Rust, which no proof covers
 The rest:
 
 - **The rules of the checker are upstream's.** No file of AnTT's kernel or of its terms is changed. The changes to
-  AnTT are in how it reads files, in how it calls the system and in which proofs it tries first: it can start from
-  the ones that an earlier check found. The kernel checks each of them again, as it checks one that a search found.
+  AnTT are in how it reads files, in how it calls the system, in how it finds proofs and in which texts it refuses:
+  see the [changelog](CHANGELOG.md). It can start from the proofs that an earlier check found. The kernel checks each
+  of them again, as it checks one that a search found.
 - **The compiler's changes are not proved.** Upstream proves its compiler on Linux. Those proofs were not run on the
   sources of this fork.
 - **The C layer** that answers Linux's system calls on Windows is tested, not proved: `coil rattle` runs its cases
