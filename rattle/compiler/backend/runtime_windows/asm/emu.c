@@ -1595,7 +1595,12 @@ static i64 socket_call(void **iat, struct state *st, i64 nr, i64 *a, struct fd *
     switch (nr) {
     case 42:                                            /* connect */
         if ((r = address_in((const u8 *)a[1], a[2], address)) < 0) return r;
-        if (!NET(fn_with_address, connect)(s, address, (i32)a[2])) return 0;
+        if (!NET(fn_with_address, connect)(s, address, (i32)a[2])) {
+            /* With a peer, Linux does say that no one listens there, so the report that do_socket turned off comes back. */
+            u32 on = 1, got;
+            if (f->datagrams) NET(fn_WSAIoctl, WSAIoctl)(s, 0x9800000c, &on, 4, 0, 0, &got, 0, 0);
+            return 0;
+        }
         r = net_failed(st);
         return r == -EAGAIN ? -115 : r;
     case 43: case 288: {                                /* accept, accept4 */
@@ -1624,7 +1629,8 @@ static i64 socket_call(void **iat, struct state *st, i64 nr, i64 *a, struct fd *
         if (n >= 0) return n;
         r = net_failed(st);
         /* A datagram without an address, on a socket without a peer. */
-        return r == -107 && f->datagrams ? -89 : r == -110 ? -EAGAIN : r;
+        if (f->datagrams) r = r == -107 ? -89 : r == -104 ? -111 : r;
+        return r == -110 ? -EAGAIN : r;
     }
     case 0: case 45: {                                  /* read, recvfrom */
         i32 length = (u64)a[2] > 0x7fffffff ? 0x7fffffff : (i32)a[2];
@@ -1639,6 +1645,7 @@ static i64 socket_call(void **iat, struct state *st, i64 nr, i64 *a, struct fd *
             if (e == WSAEMSGSIZE) n = length;           /* the rest of a long datagram is lost, as on Linux */
             else if (e == 10058) return 0;              /* reading was shut down */
             else if (e == 10060) return -EAGAIN;        /* SO_RCVTIMEO */
+            else if (e == 10054 && f->datagrams) return -111;   /* no one listens at the peer */
             else if (e == 10022 && f->datagrams) {      /* Windows wants a local address first; Linux would wait for one */
                 return -EAGAIN;
             } else return net_error(e);
