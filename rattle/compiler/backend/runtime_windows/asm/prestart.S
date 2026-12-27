@@ -210,49 +210,85 @@ prestart:
 
 # Adds to F_BYTES what the UTF-16 string at rcx takes as UTF-8. Keeps rbx, rsi, rdi, rbp and r12-r15.
 measure:
-        sub     rsp, 0x48
-        mov     r8, rcx                     # lpWideCharStr
-        mov     ecx, CP_UTF8
-        xor     edx, edx                    # dwFlags
-        mov     r9d, -1                     # cchWideChar: up to the null
-        mov     qword ptr [rsp+0x20], 0     # only the size is asked
-        mov     qword ptr [rsp+0x28], 0
-        mov     qword ptr [rsp+0x30], 0
-        mov     qword ptr [rsp+0x38], 0
-        call    [r15+IAT_WideCharToMultiByte]
-        test    eax, eax
-        jz      broken
-        add     [rsp+0x48+0x08+F_BYTES], rax
-        add     rsp, 0x48
+        xor     r8d, r8d
+        call    encode
+        add     [rsp+0x08+F_BYTES], rax
         ret
 
 # Converts the UTF-16 string at rcx to UTF-8 at r13, stores its address at rdi and advances both.
 # Keeps rbx, rsi, rdi (moved on), rbp and r12-r15.
 convert:
-        sub     rsp, 0x48
         mov     [rdi], r13
         add     rdi, 8
-        mov     r8, rcx                     # lpWideCharStr
-        mov     ecx, CP_UTF8
-        xor     edx, edx                    # dwFlags
-        mov     r9d, -1                     # cchWideChar: up to the null
-        mov     [rsp+0x20], r13             # lpMultiByteStr
-        mov     rax, [rsp+0x48+0x08+F_LIMIT]
-        sub     rax, r13
-        cmp     rax, 1
-        jle     broken                      # with no room, Windows would only say how much it needs
-        mov     [rsp+0x28], rax             # cbMultiByte
-        mov     qword ptr [rsp+0x30], 0     # lpDefaultChar
-        mov     qword ptr [rsp+0x38], 0     # lpUsedDefaultChar
-        call    [r15+IAT_WideCharToMultiByte]
-        test    eax, eax
+        mov     r8, r13
+        mov     r9, [rsp+0x08+F_LIMIT]
+        call    encode
+        test    rax, rax
         jz      broken
         add     r13, rax
-        add     rsp, 0x48
         ret
 broken:
-        add     rsp, 0x50                   # out of the helper's frame
+        add     rsp, 8                      # out of the helper's frame
         jmp     failed
+
+# Writes the UTF-16 string at rcx, with its zero, as UTF-8 at r8, up to r9; with r8 = 0 it only counts. Returns the
+# count in rax, or 0 when there is no room. A half of a surrogate pair without its other half becomes the three bytes
+# that its value takes, as in the names of files (emu.c): Windows' own conversion puts U+FFFD there, and the argument
+# then names something else. Uses rcx, rdx, r8, r10 and r11.
+encode:
+        xor     eax, eax
+1:      movzx   edx, word ptr [rcx]
+        add     rcx, 2
+        mov     r10d, edx
+        and     r10d, 0xfc00
+        cmp     r10d, 0xd800
+        jne     2f
+        movzx   r10d, word ptr [rcx]
+        sub     r10d, 0xdc00
+        cmp     r10d, 0x3ff
+        ja      2f                          # a high half alone
+        sub     edx, 0xd800
+        shl     edx, 10
+        lea     edx, [rdx+r10+0x10000]
+        add     rcx, 2
+2:      mov     r10d, 1                     # how many bytes the character takes
+        cmp     edx, 0x80
+        jb      3f
+        inc     r10d
+        cmp     edx, 0x800
+        jb      3f
+        inc     r10d
+        cmp     edx, 0x10000
+        jb      3f
+        inc     r10d
+3:      add     rax, r10
+        test    r8, r8
+        jz      6f
+        lea     r11, [r8+r10]
+        cmp     r11, r9
+        ja      7f
+        push    r10
+4:      cmp     r10d, 1                     # the bytes after the first, from the last
+        je      5f
+        dec     r10d
+        mov     r11d, edx
+        and     r11b, 0x3f
+        or      r11b, 0x80
+        mov     [r8+r10], r11b
+        shr     edx, 6
+        jmp     4b
+5:      pop     r10
+        lea     r11, [rip+first_marks]
+        or      dl, [r11+r10-1]
+        mov     [r8], dl
+        add     r8, r10
+6:      test    edx, edx                    # the zero is the only character that gives a zero
+        jnz     1b
+        ret
+7:      xor     eax, eax
+        ret
+first_marks:
+        .byte   0, 0xc0, 0xe0, 0xf0
 
 failed:
         lea     rsi, [rip+failed_text]
