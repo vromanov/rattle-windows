@@ -432,6 +432,27 @@ static void linux_name_cases(void) {
     leave_case("f-linux");
 }
 
+/* A name that no UTF-8 spells, half of a pair alone, is listed as bytes that open it again. */
+static void surrogate_cases(void) {
+    enter_case("f-half");
+    HANDLE h = CreateFileW(exact(L"a\xd800z"), GENERIC_WRITE, 0, 0, CREATE_ALWAYS, 0, 0);
+    DWORD put = 0;
+    WriteFile(h, "half", 4, &put, 0);
+    CloseHandle(h);
+    char listed[64] = {0};
+    static char entries[2048];
+    long long dir = open_at(-100, ".", 0x10000), n = SYS(217, dir, entries, sizeof entries, 0, 0, 0);
+    for (long long at = 0; at < n; at += *(unsigned short *)(entries + at + 16))
+        if (entries[at + 19] == 'a') snprintf(listed, sizeof listed, "%s", entries + at + 19);
+    SYS(3, dir, 0, 0, 0, 0, 0);
+    CHECK(!strcmp(listed, "a\xed\xa0\x80z") && !strcmp(text_of(listed), "half"), "halves: a listed name opens its file (%s)", text_of(listed));
+    CHECK(put_text("b\xed\xb0\x80", "low") == 3 && on_disk(L"b\xdc00"), "halves: and such a name makes that file");
+    CHECK(put_text("p\xf0\x9d\x84\x9e", "pair") == 4 && on_disk(L"p\xd834\xdd1e"), "halves: a whole pair is one character");
+    long long twice = open_at(-100, "q\xed\xa0\xb4\xed\xb4\x9e", 0x241), long_way = open_at(-100, "q\xc0\xaf", 0x241), bad = open_at(-100, "q\xff", 0x241);
+    CHECK(twice == -22 && long_way == -22 && bad == -22, "halves: two halves for a pair, an overlong form and stray bytes are no names (%lld, %lld, %lld)", twice, long_way, bad);
+    leave_case("f-half");
+}
+
 static void fault_cases(void) {
     names_cases();
     append_cases();
@@ -440,4 +461,5 @@ static void fault_cases(void) {
     mode_cases();
     errno_cases();
     linux_name_cases();
+    surrogate_cases();
 }

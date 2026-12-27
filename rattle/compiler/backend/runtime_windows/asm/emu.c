@@ -282,10 +282,47 @@ static int is_device(void **iat, const wchar *name, const wchar *last) {
     return n >= 4 && n < 32 && full[0] == '\\' && full[1] == '\\' && full[2] == '.' && full[3] == '\\';
 }
 
-/* The units of `count` bytes of a name in `out`, which has room for `room`, or a negative errno. */
-static i64 name_units(void **iat, const char *from, u64 count, wchar *out, u64 room) {
-    i32 m = CALL(fn_MultiByteToWideChar, MultiByteToWideChar)(65001, 8, from, (i32)count, out, (i32)room);
-    return m > 0 ? m : -EINVAL;
+/* A name of Windows is units of UTF-16, where half of a pair may stand alone. std's names are bytes: such a half is the
+   three bytes that its number takes in UTF-8 ("WTF-8"), so that a name that was listed is the name that opens. Other bytes
+   that are no UTF-8 are no name, and nor is a pair written as two halves, which would be a second spelling of a name. */
+static i64 name_units(const char *from, u64 count, wchar *out, u64 room) {
+    const u8 *s = (const u8 *)from;
+    u64 at = 0;
+    int high = 0;
+    for (u64 i = 0; i < count;) {
+        u32 c = s[i], more = c < 0x80 ? 0 : (c & 0xe0) == 0xc0 ? 1 : (c & 0xf0) == 0xe0 ? 2 : (c & 0xf8) == 0xf0 ? 3 : 4;
+        if (more == 4 || i + more >= count) return -EINVAL;
+        if (more) c &= 0x3f >> more;
+        for (u32 k = 1; k <= more; k++) {
+            if ((s[i + k] & 0xc0) != 0x80) return -EINVAL;
+            c = c << 6 | (s[i + k] & 0x3f);
+        }
+        if ((more == 1 && c < 0x80) || (more == 2 && c < 0x800) || (more == 3 && c < 0x10000) || c > 0x10ffff) return -EINVAL;
+        if (high && c >= 0xdc00 && c < 0xe000) return -EINVAL;
+        high = c >= 0xd800 && c < 0xdc00;
+        if (at + 2 > room) return -ENAMETOOLONG;
+        if (c >= 0x10000) {
+            out[at++] = (wchar)(0xd800 + ((c - 0x10000) >> 10));
+            out[at++] = (wchar)(0xdc00 + ((c - 0x10000) & 0x3ff));
+        } else out[at++] = (wchar)c;
+        i += more + 1;
+    }
+    return (i64)at;
+}
+
+/* The other way: the bytes of `count` units, or -ERANGE if `room` doesn't take them. */
+static i64 name_bytes(const wchar *w, u64 count, char *out, u64 room) {
+    u64 at = 0;
+    for (u64 i = 0; i < count; i++) {
+        u32 c = w[i];
+        if (c >= 0xd800 && c < 0xdc00 && i + 1 < count && w[i + 1] >= 0xdc00 && w[i + 1] < 0xe000)
+            c = 0x10000 + ((c - 0xd800) << 10) + (w[++i] - 0xdc00);
+        u32 more = c < 0x80 ? 0 : c < 0x800 ? 1 : c < 0x10000 ? 2 : 3;
+        if (at + more + 1 > room) return -ERANGE;
+        out[at++] = (char)(more ? (0xf00 >> (more + 1) & 0xff) | (c >> (6 * more)) : c);
+        for (u32 k = more; k; k--) out[at++] = (char)(0x80 | ((c >> (6 * (k - 1))) & 0x3f));
+    }
+    return (i64)at;
 }
 
 /* The errno of a call on the path `w` that failed with `e`. Windows says "no such path" where Linux says ENOTDIR: the
@@ -327,7 +364,7 @@ static i64 win_path(void **iat, const char *path, const wchar *base, wchar *out)
     }
     /* Windows' own names of pipes and devices go as they are written. */
     if (starts_with(p, "\\\\.\\") || starts_with(p, "\\\\?\\")) {
-        i64 m = name_units(iat, p, n, out, PATH_UNITS - 1);
+        i64 m = name_units(p, n, out, PATH_UNITS - 1);
         if (m > 0) out[m] = 0;
         return m;
     }
@@ -388,7 +425,7 @@ static i64 win_path(void **iat, const char *path, const wchar *base, wchar *out)
             while (p[count] && !is_separator(p[count])) count++;
             if (!count) return -ENOENT;
             out[at++] = '\\';
-            i64 m = name_units(iat, p, count, out + at, PATH_UNITS - 2 - at);
+            i64 m = name_units(p, count, out + at, PATH_UNITS - 2 - at);
             if (m < 0) return m;
             at += (u64)m;
             p += count;
@@ -414,7 +451,7 @@ static i64 win_path(void **iat, const char *path, const wchar *base, wchar *out)
         }
         if (at >= PATH_UNITS - 2) return -ENAMETOOLONG;
         out[at++] = '\\';
-        i64 m = name_units(iat, p, count, out + at, PATH_UNITS - 2 - at);
+        i64 m = name_units(p, count, out + at, PATH_UNITS - 2 - at);
         if (m < 0) return m;
         if (m > 255) return -ENAMETOOLONG;
         last = at;
@@ -466,10 +503,12 @@ static i64 linux_path(void **iat, const wchar *w, char *buf, u64 size) {
         buf[at++] = (char)(w[0] | 0x20);
         w += 2;
     }
-    u64 from = at;
-    i32 n = CALL(fn_WideCharToMultiByte, WideCharToMultiByte)(65001, 0, w, -1, buf + at, (i32)(size - at), 0, 0);
-    if (n <= 0) return -ERANGE;
-    at += (u64)n - 1;
+    u64 from = at, units = 0;
+    while (w[units]) units++;
+    i64 n = size > at ? name_bytes(w, units, buf + at, size - at - 1) : -ERANGE;
+    if (n < 0) return n;
+    at += (u64)n;
+    buf[at] = 0;
     int parts = 0;
     for (u64 i = from; i < at; i++) if (buf[i] == '\\' && (!share || ++parts > 1)) buf[i] = '/';
     if (at > 2 && buf[at - 1] == '/') buf[--at] = 0;
@@ -1198,12 +1237,11 @@ static i64 do_getdents(void **iat, struct state *st, struct fd *f, u8 *out, u64 
         u8 *e = f->dir + f->dir_at;
         u32 next = rd32(e);
         u32 attributes = rd32(e + 56);
-        u32 name_bytes = rd32(e + 60);
+        u32 units_of_name = rd32(e + 60);
         u64 file_id = rd64(e + 96);
         const wchar *name = (const wchar *)(e + 104);
         char utf8[1024];
-        i32 n = CALL(fn_WideCharToMultiByte, WideCharToMultiByte)(65001, 0, name, (i32)(name_bytes / 2),
-                                                                  utf8, sizeof utf8 - 1, 0, 0);
+        i64 n = name_bytes(name, units_of_name / 2, utf8, sizeof utf8 - 1);
         if (n < 0) n = 0;
         if (f->datagrams && pack_child(st, f->datagrams - 1, (const u8 *)utf8, (u64)n) >= 0) {   /* given already */
             if (next == 0) f->dir_at = f->dir_used;
@@ -1223,7 +1261,7 @@ static i64 do_getdents(void **iat, struct state *st, struct fd *f, u8 *out, u64 
         /* A reparse point has its tag where others have the size of their extended attributes. A link isn't a folder, or what
            deletes a folder with all in it would go on where the link leads. */
         d[18] = leads_on(attributes, rd32(e + 64)) ? 10 : (attributes & FILE_ATTRIBUTE_DIRECTORY) ? 4 : 8;   /* DT_LNK, DT_DIR, DT_REG */
-        for (i32 i = 0; i < n; i++) d[19 + i] = (u8)utf8[i];
+        for (i64 i = 0; i < n; i++) d[19 + i] = (u8)utf8[i];
         put += reclen;
         if (next == 0) f->dir_at = f->dir_used;
         else f->dir_at += next;
