@@ -4,8 +4,9 @@ This repository holds Rattle's compiler and its checker of proofs for Windows, s
 on Windows with no Linux at all.
 
 It is a fork of [qubitpage/rattle-windows](https://github.com/qubitpage/rattle-windows) at commit `31a6c67`, which is
-itself a fork of [anthropics/rattle](https://github.com/anthropics/rattle). It is not affiliated with either project,
-and nothing of it was sent to them.
+itself a fork of [anthropics/rattle](https://github.com/anthropics/rattle). Some changes to the checker come from
+[rattle-foundation/rattle](https://github.com/rattle-foundation/rattle), under their authors' names. It is not
+affiliated with any of these projects, and nothing of it was sent to them.
 
 [Rattle](https://github.com/anthropics/rattle) is Anthropic's Rust-like language. A function states **promises** about
 what it does, and the checker, AnTT, proves them for every input. The port that this forks makes Windows programs with
@@ -16,7 +17,7 @@ compiler, `rattle.exe`, and the checker, `antt.dll`:
 > coil dll . out
 ...
 Cargo builds antt.dll, which takes a while: FOLDER/out/dll.log
-FOLDER/out/antt.dll: SHA-256 44c57b4d4168ea47f265df10d71f6206c4ebb376a2cad92f2e7e4bc87b8ca077
+FOLDER/out/antt.dll: SHA-256 9a2fc383f3a8d8c30033e8875567de1ad464200801887644da58d2df319aa9e3
 > coil rattle . out
 ...
 the layer: 188 of its cases pass, none fails. fuzz 1: 15145 names (3426 opened), 20000 calls, 0 changes outside the folder
@@ -131,6 +132,8 @@ The rest:
 - Both programs import only DLLs that Windows 11 brings, and each command refuses its program otherwise. They were not
   tried on a freshly installed Windows.
 - The first compiler comes from a toolchain: these sources don't bootstrap from nothing.
+- Of the 6,334 tests of AnTT's elaborator that ran on Windows, 31 fail, with the changes from rattle-foundation and
+  without them. Most of them compare paths written with `/`.
 - `coil rattle` runs each compiler in Coil's sandbox. Nobody has reviewed all of the port's sources, so run the
   compiler that you built in a sandbox too.
 
