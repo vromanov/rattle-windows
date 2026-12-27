@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Changed in a fork of github.com/qubitpage/rattle-windows: see NOTICE.
 
 //! Runs antt on a project.
 
@@ -7,6 +8,7 @@ mod filed;
 pub(crate) mod hashed;
 mod in_place;
 mod renames;
+mod times;
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -249,6 +251,7 @@ fn run(
     let Some(checked) = &mut held.0 else {
         return Err(fail("antt didn't check the project".to_string()));
     };
+    times::say(&checked.modules);
     let Project {
         records,
         reported_alone,
