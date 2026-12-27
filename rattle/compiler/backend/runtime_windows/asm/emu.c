@@ -1699,17 +1699,48 @@ static i64 socket_vector(void **iat, struct state *st, struct fd *f, struct iove
     return done;
 }
 
-static i64 dup_socket(void **iat, struct state *st, struct fd *f) {
+static i64 dup_socket(void **iat, struct state *st, HANDLE from, HANDLE *out) {
     u8 info[640];
-    if (NET(fn_WSADuplicateSocketW, WSADuplicateSocketW)(f->handle, CALL(fn_GetCurrentProcessId, GetCurrentProcessId)(), info))
+    if (NET(fn_WSADuplicateSocketW, WSADuplicateSocketW)(from, CALL(fn_GetCurrentProcessId, GetCurrentProcessId)(), info))
         return net_failed(st);
-    HANDLE s = NET(fn_WSASocketW, WSASocketW)(-1, -1, -1, info, 0, 0x81);
-    if (s == (HANDLE)(i64)-1) return net_failed(st);
-    u32 datagrams = f->datagrams;
-    i64 r = new_fd(st, s, K_SOCKET, f->flags);
-    if (r < 0) NET(fn_CloseHandle, closesocket)(s);
-    else st->fds[r].datagrams = datagrams;
-    return r;
+    *out = NET(fn_WSASocketW, WSASocketW)(-1, -1, -1, info, 0, 0x81);
+    return *out == (HANDLE)(i64)-1 ? net_failed(st) : 0;
+}
+
+/* A second descriptor of what `from` is: at `to`, which is closed first, or, with `to` < 0, at the first free one from
+   `least` on. A folder keeps its listing and its path, and a file that lies in memory its bytes. The copy of such a
+   file starts where the first one is, and moves on its own. The caller holds `lock` for itself alone. */
+static i64 copy_fd(void **iat, struct state *st, i64 from, i64 to, i64 least) {
+    struct fd copy = st->fds[from];
+    if (to < 0) {
+        for (to = least; to < MAX_FDS && st->fds[to].kind != K_FREE; to++) {}
+        if (to == MAX_FDS) return -EMFILE;
+    }
+    if (copy.kind == K_SOCKET) {
+        i64 r = dup_socket(iat, st, copy.handle, &copy.handle);
+        if (r < 0) return r;
+    } else if (copy.kind == K_NULL || !copy.handle) {
+        copy.handle = 0;                        /* no handle, or the invalid one, which would copy as this process */
+    } else {
+        HANDLE self = CALL(fn_GetCurrentProcess, GetCurrentProcess)();
+        if (!CALL(fn_DuplicateHandle, DuplicateHandle)(self, copy.handle, self, &copy.handle, 0, 0, 2))
+            return errno_of(CALL(fn_GetLastError, GetLastError)());
+    }
+    if (copy.dir && !(copy.kind == K_MEMORY && copy.datagrams)) {     /* the pack's bytes stay where they are */
+        u64 size = copy.kind == K_DIR ? DIR_BUFFER + PATH_UNITS * 2 : (u64)copy.dir_used + 1;
+        u8 *d = CALL(fn_VirtualAlloc, VirtualAlloc)(0, size, 0x3000, 4);
+        if (!d) {
+            if (copy.kind == K_DIR) CALL(fn_CloseHandle, CloseHandle)(copy.handle);
+            return -ENOMEM;
+        }
+        memcpy(d, copy.dir, copy.kind == K_DIR ? size : copy.dir_used);
+        copy.dir = d;
+    }
+    if (st->fds[to].kind != K_FREE) do_close(iat, st, to);
+    /* Copies of one file object share its lock. A socket and bytes in memory are used on their own. */
+    if (copy.kind == K_SOCKET || copy.kind == K_MEMORY) copy.lock = (u32)to;
+    st->fds[to] = copy;
+    return to;
 }
 
 /* ------------------------------------------------------------------ the two files that std's names need */
@@ -2357,33 +2388,13 @@ static i64 call_locked(void **iat, struct state *st, i64 nr, struct args *a) {
         if (!name || !same_text(name, "/proc/self/exe")) return -EINVAL;
         return program_path(iat, st, (char *)(nr == 89 ? A1 : A2), (u64)(nr == 89 ? A2 : A3));
     }
-    case 32: case 33: case 292: {                       /* dup, dup2, dup3 */
-        if (!(f = fd_of(st, A0))) return -EBADF;
-        if (f->kind == K_MEMORY) return -EINVAL;
-        if (f->kind == K_NULL && !f->handle && nr == 32) return new_fd(st, 0, K_NULL, f->flags);
-        if (f->kind == K_SOCKET) return nr == 32 ? dup_socket(iat, st, f) : -EINVAL;
-        HANDLE copy;
-        HANDLE self = CALL(fn_GetCurrentProcess, GetCurrentProcess)();
-        if (!CALL(fn_DuplicateHandle, DuplicateHandle)(self, f->handle, self, &copy, 0, 0, 2))
-            return errno_of(CALL(fn_GetLastError, GetLastError)());
-        if (nr == 32) {
-            r = new_fd(st, copy, f->kind, f->flags);
-            if (r < 0) CALL(fn_CloseHandle, CloseHandle)(copy);
-            else { st->fds[r].lock = f->lock; st->fds[r].device = f->device; }
-            return r;
-        }
+    case 32: case 33: case 292:                         /* dup, dup2, dup3 */
+        if (!fd_of(st, A0)) return -EBADF;
+        if (nr == 32) return copy_fd(iat, st, (i32)A0, -1, 0);
         A1 = (i32)A1;
-        if (A1 < 0 || A1 >= MAX_FDS) { CALL(fn_CloseHandle, CloseHandle)(copy); return -EBADF; }
-        if (A1 == (i32)A0) { CALL(fn_CloseHandle, CloseHandle)(copy); return nr == 292 ? -EINVAL : A1; }
-        if (st->fds[A1].kind != K_FREE) do_close(iat, st, A1);
-        zero(&st->fds[A1], sizeof(struct fd));
-        st->fds[A1].handle = copy;
-        st->fds[A1].kind = f->kind == K_DIR ? K_FILE : f->kind;
-        st->fds[A1].flags = f->flags;
-        st->fds[A1].lock = f->lock;
-        st->fds[A1].device = f->device;
-        return A1;
-    }
+        if (A1 < 0 || A1 >= MAX_FDS) return -EBADF;
+        if (A1 == (i32)A0) return nr == 292 ? -EINVAL : A1;
+        return copy_fd(iat, st, (i32)A0, A1, 0);
     case 22: case 293: {                                /* pipe, pipe2 */
         HANDLE ends[2];
         if (!CALL(fn_CreatePipe, CreatePipe)(&ends[0], &ends[1], 0, 65536))
@@ -2420,10 +2431,9 @@ static i64 call_locked(void **iat, struct state *st, i64 nr, struct args *a) {
             if (f->kind == K_PIPE) return pipe_waits(iat, f, (u32)A2);
             return 0;
         case 3: return f->flags;                        /* F_GETFL */
-        case 0: case 1030: {                            /* F_DUPFD, F_DUPFD_CLOEXEC */
-            struct args d = {{A0, 0, 0, 0, 0, 0}};
-            return call_locked(iat, st, 32, &d);
-        }
+        case 0: case 1030:                              /* F_DUPFD, F_DUPFD_CLOEXEC */
+            if (A2 < 0 || A2 >= MAX_FDS) return -EINVAL;
+            return copy_fd(iat, st, (i32)A0, -1, A2);
         default: return -EINVAL;
         }
     }
