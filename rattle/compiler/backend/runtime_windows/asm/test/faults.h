@@ -137,6 +137,11 @@ static void names_cases(void) {
     CHECK(in == -13 || (in >= 0 && put_text("d/nul", "x") == 1), "names: and in a folder it is what Windows makes of it (%lld)", in);
     if (in >= 0) SYS(3, in, 0, 0, 0, 0, 0);
     CHECK(put_text("nul.txt", "x") == 1 || open_at(-100, "nul.txt", 0x241) == -13, "names: \"nul.txt\" is a file or refused, as Windows has it");
+    /* Only a name that starts as a device's is asked about, so each start is tried, in either case. */
+    long long prn = open_at(-100, "Prn", 0x241), aux = open_at(-100, "aUx", 0x241), lpt = open_at(-100, "LPT1", 0x241);
+    CHECK(prn == -13 && aux == -13 && lpt == -13, "names: every kind of device's name is refused (%lld, %lld, %lld)", prn, aux, lpt);
+    CHECK(put_text("config", "x") == 1 && put_text("nulls", "x") == 1 && put_text("com", "x") == 1,
+          "names: a name that only starts as a device's is a file");
 
     /* The same folder through the share of its drive. */
     char share[1000];

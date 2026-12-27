@@ -273,13 +273,21 @@ static i64 current_folder(void **iat, wchar *out) {
     return verbatim(out + 8, out);
 }
 
+/* Whether `s` starts as a device's name does in some version of Windows: CON (with CONIN$ and CONOUT$), PRN, AUX, NUL,
+   COM, LPT or CLOCK$, in any case. */
+static int starts_as_device(const wchar *s) {
+    for (const char *start = "con\0prn\0aux\0nul\0com\0lpt\0clo\0"; *start; start += 4)
+        if ((s[0] | 0x20) == start[0] && (s[1] | 0x20) == start[1] && (s[2] | 0x20) == start[2]) return 1;
+    return 0;
+}
+
 /* Windows takes a few names, such as NUL and COM1, for devices. Which ones, and where, differs between its versions, so
    it is asked about `name`, the path as it would be written without "\\?\". Such a path is refused: taken exactly, it would
-   make a file that other programs can't remove. `last` is its last part. */
+   make a file that other programs can't remove. `last` is its last part. The question costs more than the rest of the
+   conversion, so only a name that starts as a device's does is asked about. */
 static int is_device(void **iat, const wchar *name, const wchar *last) {
     wchar full[32];
-    int c = last[0] | 0x20;
-    if (c != 'c' && c != 'p' && c != 'n' && c != 'a' && c != 'l') return 0;
+    if (!starts_as_device(last)) return 0;
     fn_GetFullPathNameW get = (fn_GetFullPathNameW)of_kernel(iat, "GetFullPathNameW");
     u32 n = get ? get(name, 32, full, 0) : 0;
     return n >= 4 && n < 32 && full[0] == '\\' && full[1] == '\\' && full[2] == '.' && full[3] == '\\';
