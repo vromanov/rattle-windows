@@ -8,6 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- `rattle compile` writes `FILE.map` beside a program: where each item lies and which places name others.
 - `antt.dll`: the checker of proofs as a Windows DLL, so that proofs are checked on Windows.
 - `rattle.exe` and `antt.dll` are built on Windows. They import only DLLs that Windows 11 brings.
 - `FILE.exe.map`: where each function of a program that calls DLLs lies.
@@ -24,6 +25,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 
+- A program that is given a pack that it can't open ends with the path and the reason. It went on without it.
 The layer that answers Linux's system calls under a program, 23 faults:
 
 - A name means the file with exactly that name: `one.`, `one ` and `one` are three files. Long paths work.

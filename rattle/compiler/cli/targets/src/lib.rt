@@ -90,7 +90,7 @@ pub fn link_inputs(
         return write(arguments, program, pool);
     }
     let start = Start::of(arguments.crate_name, &needed, pool).map_err(|error| problem(arguments, &error))?;
-    link_started(arguments, needed, start, pool)
+    link_started(arguments, needed, start, false, pool)
 }
 
 fn write(arguments: &Arguments<'_>, program: Rope, pool: &Pool) -> Result<(), String> {
@@ -103,11 +103,39 @@ fn write(arguments: &Arguments<'_>, program: Rope, pool: &Pool) -> Result<(), St
 /// foreign code.
 pub fn link_proved(arguments: &Arguments<'_>, unlinked: Unlinked, pool: &Pool) -> Result<(), String> {
     let (objects, main, fills) = unlinked.into_parts().map_err(|error| link_error(arguments, &error))?;
-    link_started(arguments, objects, Start::new(main, fills), pool)
+    link_started(arguments, objects, Start::new(main, fills), true, pool)
 }
 
-fn link_started(arguments: &Arguments<'_>, needed: Vec<Object>, start: Start, pool: &Pool) -> Result<(), String> {
+/// Writes `FILE.map` beside the x86-64 Linux program of a proved build, which `bytes` is and which stands at `path`.
+pub fn map_linux(arguments: &Arguments<'_>, unlinked: Unlinked, bytes: &Rope, path: &str, pool: &Pool) -> Result<(), String> {
     let (limits, config) = (arguments.limits, arguments.runtime());
+    let objects = unlinked.whole(limits, config).map_err(|error| link_error(arguments, &error))?;
+    let unmapped = |error| link_error(arguments, &codegen::BuildError::Link(error));
+    // The map is of the program that was written only if linking its parts once more gives the same file.
+    if !is_same(&link::link(&objects, pool).map_err(unmapped)?, bytes) {
+        return Err(format!("error: no map of `{path}`: linking its code once more gave another file"));
+    }
+    let map = other_targets::file_map(&objects, "x86_64-linux", pool).map_err(unmapped)?;
+    disk::write(&format!("{path}.map"), &map)
+}
+
+fn is_same(one: &Rope, other: &Rope) -> bool {
+    let flat = |rope: &Rope| {
+        let mut bytes = Vec::with_capacity(rope.len());
+        for run in rope.runs() {
+            let (written, zeros) = run.parts();
+            bytes.extend_from_slice(written);
+            bytes.resize(bytes.len() + zeros, 0);
+        }
+        bytes
+    };
+    one.len() == other.len() && flat(one) == flat(other)
+}
+
+fn link_started(arguments: &Arguments<'_>, needed: Vec<Object>, start: Start, wants_file_map: bool, pool: &Pool)
+    -> Result<(), String> {
+    let (limits, config) = (arguments.limits, arguments.runtime());
+    let mut listed = None;
     let linked = if let Some(system) = arguments.apple {
         let (kind, name) = apple_kind(arguments, system);
         other_targets::link_apple_program(needed, start, kind, name, limits, config, pool)
@@ -118,9 +146,19 @@ fn link_started(arguments: &Arguments<'_>, needed: Vec<Object>, start: Start, po
         }
         both.map(|it| it.0)
     } else {
-        other_targets::link_windows_program(needed, start, &[], None, limits, config, pool).map(|it| it.0)
+        match other_targets::link_windows_program(needed, start, &[], None, limits, config, wants_file_map, pool) {
+            Ok((program, _, map)) => {
+                listed = map;
+                Ok(program)
+            }
+            Err(error) => Err(error),
+        }
     };
-    write(arguments, linked.map_err(|error| problem(arguments, &error))?, pool)
+    write(arguments, linked.map_err(|error| problem(arguments, &error))?, pool)?;
+    match listed {
+        Some(map) => disk::write(&format!("{}.map", arguments.output), &map),
+        None => Ok(()),
+    }
 }
 
 /// What to make for one of Apple's systems, and the file's name, which a library has in it.
@@ -181,7 +219,7 @@ fn link_with_dlls(
     // `ExitProcess` is the first function that the runtime imports.
     let exit = other_adapters::windows::exit(0);
     let start = Start::of(arguments.crate_name, &needed, pool).map_err(|error| problem(arguments, &error))?;
-    let (program, map) = other_targets::link_windows_program(needed, start, &dlls, Some(exit), limits, config, pool)
+    let (program, map, _) = other_targets::link_windows_program(needed, start, &dlls, Some(exit), limits, config, false, pool)
         .map_err(|error| problem(arguments, &error))?;
     disk::write_executable(arguments.output, &program)?;
     disk::write(&format!("{}.map", arguments.output), &map)

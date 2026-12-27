@@ -13,6 +13,7 @@ rattle_library(
         "//compiler/backend/abi/ffi/targets:other_adapters",
         "//compiler/backend/codegen",
         "//compiler/backend/codegen/targets:other_targets",
+        "//compiler/backend/link",
         "//compiler/backend/object",
         "//compiler/base",
         "//compiler/cli",

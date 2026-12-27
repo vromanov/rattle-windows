@@ -1,0 +1,132 @@
+// Copyright 2026 Qubitpage
+// SPDX-License-Identifier: Apache-2.0
+
+//! `FILE.map`, version 1: where each item of an executable lies, and where in its bytes it names another item. `coil`
+//! holds the programs of one proved build against each other by it: see `coil exe --proved`. No theorem covers it.
+//!
+//! ```text
+//! coil-map 1 TARGET
+//! l ADDRESS SIZE                the list of the pointers in data: 24 bytes each, as the file holds them
+//! KIND KEY ADDRESS SIZE NAME    an item, in the order of the addresses
+//!   r OFFSET FIELD KEY          a place in the code above that reaches an item: near, lea:REGISTER or word
+//!   p OFFSET KEY ADDEND         a pointer in the data above
+//! ```
+//!
+//! KIND is `f` code, `c` constant, `v` variable, `z` zeros, `t` thread local or `s` the system layer, which is all that
+//! the runtime brings. KEY is 32 hex digits, one for each symbol. ADDRESS, in hex, counts from where the file is loaded,
+//! as its own section table does. SIZE, OFFSET and ADDEND are bytes in decimal. A field `near` is 4 bytes after a call
+//! or a jump, `lea:REGISTER` is a whole `lea` of 7 bytes, and `word` is 8 bytes that hold the distance from their own
+//! start to the item. A pointer's own bytes are the data's: its address stands in the list alone.
+
+use link::elf::symbols::write_name;
+use link::layout::Layout;
+use link::{Error, reach};
+use object::{Contents, Data, Definition, Field, Marker, Object, Relocation, Symbol};
+use pool::Pool;
+
+/// The items of the first object are the program's, those of the others the system layer's. `target` is as the compiler
+/// calls it. A program that only stubs keep in reach has no map.
+pub fn file_map(objects: &[Object], target: &str, pool: &Pool) -> Result<Vec<u8>, Error> {
+    let layout = Layout::new_in(objects, pool)?;
+    if !reach::is_small(&layout) {
+        return Err(Error::TooLarge);
+    }
+    // An item's address, its size and its lines.
+    let mut items: Vec<(u64, u64, Vec<u8>)> = Vec::new();
+    // What a program's item reaches that no object defines: an address of the linker's own.
+    let mut markers: Vec<Symbol> = Vec::new();
+    for (number, object) in objects.iter().enumerate() {
+        for batch in object.batches() {
+            for definition in batch.definitions() {
+                items.push(item(definition, number == 0, &layout, &mut markers)?);
+            }
+        }
+    }
+    for marker in markers {
+        let address = layout.address(marker);
+        let text = format!("z {:032x} {address:x} 0 a marker of the linker\n", marker.key());
+        items.push((address, 0, text.into_bytes()));
+    }
+    items.sort_by_key(|it| (it.0, it.1));
+
+    let pointers = layout.address(Symbol::Marker(Marker::PointersStart));
+    let past = layout.address(Symbol::Marker(Marker::PointersEnd));
+    let mut out = format!("coil-map 1 {target}\nl {pointers:x} {}\n", past - pointers).into_bytes();
+    for (_, _, text) in items {
+        out.extend_from_slice(&text);
+    }
+    Ok(out)
+}
+
+fn item(definition: &Definition, is_own: bool, layout: &Layout<'_>, markers: &mut Vec<Symbol>)
+    -> Result<(u64, u64, Vec<u8>), Error> {
+    let (symbol, contents) = (definition.symbol(), definition.contents());
+    let kind = match contents {
+        _ if !is_own || matches!(symbol, Symbol::Runtime(_)) => 's',
+        Contents::Code(_) => 'f',
+        Contents::Constant(_) => 'c',
+        Contents::Variable(_) => 'v',
+        Contents::Zeroed(..) | Contents::Cache(..) => 'z',
+        Contents::ThreadLocal(..) => 't',
+    };
+    let (address, size) = (layout.address(symbol), contents.size() as u64);
+    let mut text = format!("{kind} {:032x} {address:x} {size} ", symbol.key()).into_bytes();
+    write_name(&mut text, definition);
+    // `write_name` ends the name as a string table does.
+    text.pop();
+    text.push(b'\n');
+    // Nothing is asked of the system layer, so its places aren't listed.
+    if kind != 's' {
+        match contents {
+            Contents::Code(code) => places(definition, code.relocations(), &mut text, markers)?,
+            Contents::Constant(data) | Contents::Variable(data) => pointers(data, &mut text, markers),
+            _ => {}
+        }
+    }
+    Ok((address, size, text))
+}
+
+/// The `r` lines of code, in the order of their places.
+fn places(definition: &Definition, relocations: &[Relocation<Symbol>], text: &mut Vec<u8>, markers: &mut Vec<Symbol>)
+    -> Result<(), Error> {
+    let mut ordered = relocations.to_vec();
+    ordered.sort_by_key(|it| it.offset());
+    let mut rest = ordered.into_iter();
+    while let Some(relocation) = rest.next() {
+        let (offset, target) = (relocation.offset(), relocation.target());
+        // The other fields are of stubs, which only a program that was refused above has.
+        let malformed = || Error::Malformed(definition.declaration().name().clone());
+        let field = match relocation.field() {
+            Field::Near => String::from("near"),
+            Field::Address(register) => format!("lea:{register}"),
+            Field::WordLow => {
+                let high = rest.next().map(|it| (it.offset(), it.field(), it.target()));
+                if high != Some((offset + 4, Field::WordHigh, target)) {
+                    return Err(malformed());
+                }
+                String::from("word")
+            }
+            _ => return Err(malformed()),
+        };
+        text.extend_from_slice(format!("  r {offset} {field} {:032x}\n", target.key()).as_bytes());
+        note(target, markers);
+    }
+    Ok(())
+}
+
+/// The `p` lines of data, in the order of their places.
+fn pointers(data: &Data, text: &mut Vec<u8>, markers: &mut Vec<Symbol>) {
+    let mut ordered = data.pointers().to_vec();
+    ordered.sort_by_key(|it| it.offset());
+    for pointer in ordered {
+        let line = format!("  p {} {:032x} {}\n", pointer.offset(), pointer.target().key(), pointer.addend());
+        text.extend_from_slice(line.as_bytes());
+        note(pointer.target(), markers);
+    }
+}
+
+fn note(target: Symbol, markers: &mut Vec<Symbol>) {
+    if matches!(target, Symbol::Marker(_)) && !markers.contains(&target) {
+        markers.push(target);
+    }
+}

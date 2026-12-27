@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Changed in a fork of github.com/qubitpage/rattle-windows: see NOTICE.
 
 //! Linking pieces.
 
@@ -45,7 +46,7 @@ where
     let entry = entry_point(origins.as_slice(), main)?;
     let calls = system_calls::in_origins(origins.as_slice(), pool);
 
-    let unlinked = Unlinked::of(&batches, &entry, &[]);
+    let unlinked = Unlinked::of(&batches, &entry, &[], Some(&calls));
     let (objects, holders) = with_runtime(batches, entry, &calls, Vec::new(), limits, config)?;
     let all = objects.as_slice();
     let locals = link::thread_locals(all);
@@ -92,7 +93,7 @@ where
 
     // `more` has no MIR that would show which system calls it makes.
     let declared = declared.with_symbol(entry);
-    let unlinked = Unlinked::of(&batches, &declared, &first);
+    let unlinked = Unlinked::of(&batches, &declared, &first, None);
     let (objects, holders) = with_runtime(batches, declared, &Calls::all(), first, limits, config)?;
     let all = objects.as_slice();
     let locals = link::thread_locals(all);
@@ -179,7 +180,7 @@ where
     let sources = origins.as_slice();
     let calls = system_calls::in_origins(sources, pool);
     let declared = declared.with_symbol(entry);
-    let unlinked = Unlinked::of(&batches, &declared, &first);
+    let unlinked = Unlinked::of(&batches, &declared, &first, Some(&calls));
     let (objects, holders) = with_runtime(batches, declared, &calls, first, limits, config)?;
     let all = objects.as_slice();
     let locals = link::thread_locals(all);
@@ -311,7 +312,7 @@ fn add_in_batches(definitions: Vec<Definition>, out: &mut Vec<Batch>)
 
 /// Also gives the statics that hold a table.
 #[never_panics]
-fn with_runtime(
+pub(crate) fn with_runtime(
     batches: Vec<Batch>,
     main: Declaration,
     calls: &Calls,

@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Changed in a fork of github.com/qubitpage/rattle-windows: see NOTICE.
 
 //! Which system calls get a routine.
 
@@ -8,7 +9,7 @@ ghost { from Rattle.runtime.specs.Object use every_call, has_id, wanted_by, want
 use base::ItemId;
 
 /// A set of system calls, each by the id of its routine.
-#[derive(Drop)]
+#[derive(Clone, Drop)]
 pub struct Calls {
     has_all: bool,
     ids: Vec<u64>,
