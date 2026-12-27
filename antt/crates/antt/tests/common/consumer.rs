@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Changed in a fork of github.com/qubitpage/rattle-windows: see NOTICE.
 
 //! For a test over a consumer's project. A consumer's project lives outside
 //! antt's folder, and its project file names antt's libraries as `../antt/…` or `../../../../antt/…`. So its texts are copied into a scratch
@@ -86,7 +87,7 @@ impl Consumer<'_> {
         let texts = scratch.join("a/b/c/texts");
         copy_texts(&folder, &texts);
         for link in ["antt", "a/b/c/antt"] {
-            std::os::unix::fs::symlink(&antt, scratch.join(link)).expect("a link to this tree");
+            link_folder(&antt, &scratch.join(link)).expect("a link to this tree");
         }
         let out = Command::new(super::antt_program())
             .env("ANTT_CACHE_DIR", scratch.join("cache"))
@@ -156,4 +157,14 @@ impl Consumer<'_> {
             folder.display()
         );
     }
+}
+
+#[cfg(unix)]
+fn link_folder(to: &std::path::Path, link: &std::path::Path) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(to, link)
+}
+
+#[cfg(windows)]
+fn link_folder(to: &std::path::Path, link: &std::path::Path) -> std::io::Result<()> {
+    std::os::windows::fs::symlink_dir(to, link)
 }
