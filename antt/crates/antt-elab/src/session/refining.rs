@@ -1018,6 +1018,10 @@ impl Elaborating {
         let Some(holder) = holder else {
             return;
         };
+        // (a run that was handed the declaration by its type alone has no body to keep, and to ask for it unwinds)
+        if !self.globals.def(holder).is_some_and(|it| matches!(it.body, DefBody::Checked(_))) {
+            return;
+        }
         let item = antt_terms::globals::ItemRef::Def(holder);
         let Ok(bytes) = antt_text::binary::encode(&self.globals, &[item], &|_| None) else {
             return;
