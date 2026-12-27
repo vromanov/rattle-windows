@@ -11,7 +11,7 @@
         .include "offsets.inc"
 
         .set STACK_BYTES, 0x4000000         # 64 MiB, all committed, so that nothing probes it
-        .set STRINGS_BYTES, 0x100000        # the top 1 MiB holds the strings
+        .set STRINGS_BYTES, 0x100000        # the top holds the strings: 1 MiB, or as much as they need
         .set ABOVE_PATH, 9216 + 8192        # what Linux's start assumes, and some
         .set CP_UTF8, 65001
 
@@ -20,6 +20,7 @@
         .set F_ENV, 0x48
         .set F_ENVC, 0x50
         .set F_LIMIT, 0x58
+        .set F_BYTES, 0x68                  # what the strings need
 
         .text
         .globl prestart
@@ -72,18 +73,6 @@ prestart:
         mov     ecx, 0x8003                 # no error dialogs: a crash just ends the process
         call    [r15+IAT_SetErrorMode]
 
-        xor     ecx, ecx
-        mov     edx, STACK_BYTES
-        mov     r8d, 0x3000                 # MEM_COMMIT | MEM_RESERVE
-        mov     r9d, 4                      # PAGE_READWRITE
-        call    [r15+IAT_VirtualAlloc]
-        test    rax, rax
-        jz      failed
-        mov     r12, rax                    # the stack's lowest address
-        lea     r13, [rax+STACK_BYTES-STRINGS_BYTES]    # where the next string goes
-        lea     rax, [r12+STACK_BYTES-ABOVE_PATH]
-        mov     [rsp+F_LIMIT], rax          # the strings end before this
-
         call    [r15+IAT_GetCommandLineW]
         mov     rcx, rax
         lea     rdx, [rsp+F_ARGC]
@@ -91,14 +80,12 @@ prestart:
         call    [r15+IAT_CommandLineToArgvW]
         mov     r14, rax                    # the arguments, as UTF-16
         test    rax, rax
-        jnz     1f
-        mov     dword ptr [rsp+F_ARGC], 0
-1:
+        jz      failed                      # never a part of what the program was given
         call    [r15+IAT_GetEnvironmentStringsW]
         mov     [rsp+F_ENV], rax
-        xor     ecx, ecx                    # count the variables
         test    rax, rax
-        jz      3f
+        jz      failed
+        xor     ecx, ecx                    # count the variables
 2:      cmp     word ptr [rax], 0
         je      3f
         inc     rcx
@@ -108,10 +95,56 @@ prestart:
         jmp     2b
 3:      mov     [rsp+F_ENVC], rcx
 
+        mov     qword ptr [rsp+F_BYTES], 0
+        xor     esi, esi                    # the arguments
+12:     movsxd  rax, dword ptr [rsp+F_ARGC]
+        cmp     rsi, rax
+        jae     13f
+        mov     rcx, [r14+rsi*8]
+        call    measure
+        inc     rsi
+        jmp     12b
+13:     cmp     dword ptr [rsp+F_ARGC], 0   # the program's path comes twice
+        je      14f
+        mov     rcx, [r14]
+        call    measure
+14:     mov     rcx, [rsp+F_ENV]            # the variables
+        mov     rsi, [rsp+F_ENVC]
+15:     test    rsi, rsi
+        jz      16f
+        mov     [rsp+0x60], rcx
+        call    measure
+        mov     rcx, [rsp+0x60]
+17:     add     rcx, 2
+        cmp     word ptr [rcx-2], 0
+        jne     17b
+        dec     rsi
+        jmp     15b
+16:     mov     rax, [rsp+F_BYTES]
+        add     rax, 0x1ffff                # and 64 KiB to spare, rounded up to 64 KiB
+        and     rax, -0x10000
+        mov     ecx, STRINGS_BYTES
+        cmp     rax, rcx
+        cmovb   rax, rcx
+        mov     rsi, rax
+        add     rsi, STACK_BYTES - STRINGS_BYTES        # the whole stack
+
+        xor     ecx, ecx
+        mov     rdx, rsi
+        mov     r8d, 0x3000                 # MEM_COMMIT | MEM_RESERVE
+        mov     r9d, 4                      # PAGE_READWRITE
+        call    [r15+IAT_VirtualAlloc]
+        test    rax, rax
+        jz      failed
+        mov     r12, rax                    # the stack's lowest address
+        lea     r13, [rax+STACK_BYTES-STRINGS_BYTES]    # where the next string goes
+        lea     rax, [rax+rsi-ABOVE_PATH]
+        mov     [rsp+F_LIMIT], rax          # the strings end before this
+
         # The pointers go just below the strings: argc, the arguments and a null, the variables and
         # a null, and two nulls for the auxiliary vector.
         movsxd  rax, dword ptr [rsp+F_ARGC]
-        add     rax, rcx
+        add     rax, [rsp+F_ENVC]
         add     rax, 5
         shl     rax, 3
         mov     rbp, r13
@@ -175,46 +208,111 @@ prestart:
         xor     edx, edx
         jmp     linux_start
 
-# Converts the UTF-16 string at rcx to UTF-8 at r13, stores its address at rdi and advances both.
-# A string that doesn't fit is left empty. Keeps rbx, rsi, rdi (moved on), rbp and r12-r15.
-convert:
-        sub     rsp, 0x48
-        mov     [rdi], r13
-        add     rdi, 8
-        mov     r8, rcx                     # lpWideCharStr
-        mov     ecx, CP_UTF8
-        xor     edx, edx                    # dwFlags
-        mov     r9d, -1                     # cchWideChar: up to the null
-        mov     [rsp+0x20], r13             # lpMultiByteStr
-        mov     rax, [rsp+0x48+0x08+F_LIMIT]
-        sub     rax, r13
-        cmp     rax, 1
-        jle     2f                          # full: with no room, Windows would only say how much it needs
-        mov     [rsp+0x28], rax             # cbMultiByte
-        mov     qword ptr [rsp+0x30], 0     # lpDefaultChar
-        mov     qword ptr [rsp+0x38], 0     # lpUsedDefaultChar
-        call    [r15+IAT_WideCharToMultiByte]
-        test    eax, eax
-        jnz     1f
-        mov     byte ptr [r13], 0
-        mov     eax, 1
-1:      add     r13, rax
-        add     rsp, 0x48
-        ret
-2:      mov     byte ptr [r13], 0           # all that follow share this one
-        add     rsp, 0x48
+# Adds to F_BYTES what the UTF-16 string at rcx takes as UTF-8. Keeps rbx, rsi, rdi, rbp and r12-r15.
+measure:
+        xor     r8d, r8d
+        call    encode
+        add     [rsp+0x08+F_BYTES], rax
         ret
 
-# Says it on standard error, or in a message box if there is none.
+# Converts the UTF-16 string at rcx to UTF-8 at r13, stores its address at rdi and advances both.
+# Keeps rbx, rsi, rdi (moved on), rbp and r12-r15.
+convert:
+        mov     [rdi], r13
+        add     rdi, 8
+        mov     r8, r13
+        mov     r9, [rsp+0x08+F_LIMIT]
+        call    encode
+        test    rax, rax
+        jz      broken
+        add     r13, rax
+        ret
+broken:
+        add     rsp, 8                      # out of the helper's frame
+        jmp     failed
+
+# Writes the UTF-16 string at rcx, with its zero, as UTF-8 at r8, up to r9; with r8 = 0 it only counts. Returns the
+# count in rax, or 0 when there is no room. A half of a surrogate pair without its other half becomes the three bytes
+# that its value takes, as in the names of files (emu.c): Windows' own conversion puts U+FFFD there, and the argument
+# then names something else. Uses rcx, rdx, r8, r10 and r11.
+encode:
+        xor     eax, eax
+1:      movzx   edx, word ptr [rcx]
+        add     rcx, 2
+        mov     r10d, edx
+        and     r10d, 0xfc00
+        cmp     r10d, 0xd800
+        jne     2f
+        movzx   r10d, word ptr [rcx]
+        sub     r10d, 0xdc00
+        cmp     r10d, 0x3ff
+        ja      2f                          # a high half alone
+        sub     edx, 0xd800
+        shl     edx, 10
+        lea     edx, [rdx+r10+0x10000]
+        add     rcx, 2
+2:      mov     r10d, 1                     # how many bytes the character takes
+        cmp     edx, 0x80
+        jb      3f
+        inc     r10d
+        cmp     edx, 0x800
+        jb      3f
+        inc     r10d
+        cmp     edx, 0x10000
+        jb      3f
+        inc     r10d
+3:      add     rax, r10
+        test    r8, r8
+        jz      6f
+        lea     r11, [r8+r10]
+        cmp     r11, r9
+        ja      7f
+        push    r10
+4:      cmp     r10d, 1                     # the bytes after the first, from the last
+        je      5f
+        dec     r10d
+        mov     r11d, edx
+        and     r11b, 0x3f
+        or      r11b, 0x80
+        mov     [r8+r10], r11b
+        shr     edx, 6
+        jmp     4b
+5:      pop     r10
+        lea     r11, [rip+first_marks]
+        or      dl, [r11+r10-1]
+        mov     [r8], dl
+        add     r8, r10
+6:      test    edx, edx                    # the zero is the only character that gives a zero
+        jnz     1b
+        ret
+7:      xor     eax, eax
+        ret
+first_marks:
+        .byte   0, 0xc0, 0xe0, 0xf0
+
+failed:
+        lea     rsi, [rip+failed_text]
+        mov     edi, offset failed_text_end - failed_text
+        lea     rax, [rip+failed_title]
+        mov     ebx, 1
+        jmp     say
 old_processor:
+        lea     rsi, [rip+old_text]
+        mov     edi, offset old_text_end - old_text
+        lea     rax, [rip+old_title]
+        mov     ebx, 0xc000001d             # STATUS_ILLEGAL_INSTRUCTION, as it would have ended
+# Says the text at rsi, edi bytes and a zero, on standard error, or in a message box with the title at rax if there is
+# none. Then the process ends with ebx.
+say:
+        mov     [rsp+F_ENV], rax
         mov     ecx, -12                    # STD_ERROR_HANDLE
         call    [r15+IAT_GetStdHandle]
         lea     rcx, [rax-1]
         cmp     rcx, -3                     # neither 0 nor -1
         ja      1f
         mov     rcx, rax
-        lea     rdx, [rip+old_text]
-        mov     r8d, offset old_text_end - old_text
+        mov     rdx, rsi
+        mov     r8d, edi
         lea     r9, [rsp+F_ARGC]
         mov     qword ptr [rsp+0x20], 0
         call    [r15+IAT_WriteFile]
@@ -229,13 +327,18 @@ old_processor:
         test    rax, rax
         jz      2f
         xor     ecx, ecx
-        lea     rdx, [rip+old_text]
-        lea     r8, [rip+old_title]
+        mov     rdx, rsi
+        mov     r8, [rsp+F_ENV]
         mov     r9d, 0x10                   # MB_ICONERROR
         call    rax
-2:      mov     ecx, 0xc000001d             # STATUS_ILLEGAL_INSTRUCTION, as it would have ended
+2:      mov     ecx, ebx
         call    [r15+IAT_ExitProcess]
         ud2
+failed_text:
+        .ascii  "This program could not start: there is no memory for its stack, arguments and environment.\r\n"
+failed_text_end:
+        .byte   0
+failed_title:   .asciz "The program can't start"
 old_text:
         .ascii  "This program needs a newer processor, one with AVX2: Intel Core from 2013 on, or AMD Ryzen.\r\n"
 old_text_end:
@@ -243,10 +346,5 @@ old_text_end:
 old_user32:     .asciz "user32.dll"
 old_box:        .asciz "MessageBoxA"
 old_title:      .asciz "This PC can't run the program"
-
-failed:
-        mov     ecx, 1
-        call    [r15+IAT_ExitProcess]
-        ud2
 
 linux_start:

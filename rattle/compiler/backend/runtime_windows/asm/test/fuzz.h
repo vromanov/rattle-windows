@@ -1,3 +1,4 @@
+// Changed in a fork of github.com/qubitpage/rattle-windows: see NOTICE.
 // Random calls, for `harness.exe fuzz SEED COUNT`. Two promises are watched: a call writes nothing outside the buffer that it
 // was given (each ends at a page that can't be touched), and no name in which a program can see neither ".." nor a root or
 // drive at its start leads out of the current folder.
@@ -79,5 +80,11 @@ static int fuzz(uint64_t seed, unsigned count) {
     }
     int outside = 0; wchar_t up[400]; swprintf(up, 400, L"%ls", base); tree(up, 0, &outside);
     printf("fuzz %llu: %lld names (%lld opened), %lld calls, %d changes outside the folder\n", seed, tried, opened, calls, outside);
+    /* Some of the names it made, such as "x ", are removed by exact names alone. */
+    for (int fd = 3; fd < 4096; fd++) SYS(3, fd, 0, 0, 0, 0, 0);
+    wchar_t all[420]; swprintf(all, 420, L"\\\\?\\%ls", base);
+    SetCurrentDirectoryW(base); SetCurrentDirectoryW(L"..");
+    wipe_exact(all);
+    if (GetFileAttributesW(all) != INVALID_FILE_ATTRIBUTES) { printf("FAIL fuzz %llu: its folder stays: %ls\n", seed, all); return 1; }
     return outside != 0;
 }

@@ -84,7 +84,7 @@ static i64 errno_of(u32 e) {
     case 32: case 33: return -EBUSY;
     case 39: case 112: return -ENOSPC;
     case 80: case 183: return -EEXIST;
-    case 87: return -EINVAL;
+    case 87: case 131: return -EINVAL;                /* a bad argument, a seek before the start */
     case 109: case 232: return -EPIPE;
     case 145: return -ENOTEMPTY;
     case 206: return -ENAMETOOLONG;
@@ -115,9 +115,11 @@ struct fd {
     u32 datagrams;      /* a socket of datagrams */
     u32 lock;           /* which of `fd_locks` guards this one: descriptors that share a file object share it */
     u32 packed;         /* a folder of the pack: how many of its names the listing has given */
+    u32 device;         /* a character device that isn't a console: NUL, a serial port */
 };
 
-#define EVENTS 1024
+#define EVENTS 1024                  /* the queue's first size */
+#define EVENTS_MOST (1u << 20)       /* and its last: 32 MiB */
 
 struct event { u64 window, message, wparam, lparam; };
 
@@ -125,8 +127,8 @@ struct state {
     void *lock;                     /* SRWLOCK */
     void **iat;
     void *events_lock;              /* SRWLOCK, for the window procedure's queue */
-    u32 events_head, events_count;
-    struct event events[EVENTS];
+    u32 events_head, events_count, events_room;
+    struct event *events;            /* a ring of events_room, which doubles as it fills */
     u8 *procedure;                  /* the window procedure's thunk */
     HANDLE user32;
     void *procedure_default, *procedure_quit;
@@ -156,6 +158,7 @@ struct state {
 #define O_EXCL 0x80
 #define O_TRUNC 0x200
 #define O_APPEND 0x400
+#define O_NONBLOCK 0x800
 #define O_DIRECTORY 0x10000
 #define O_PATH 0x200000
 #define AT_FDCWD (-100)
@@ -177,8 +180,13 @@ static struct state *init(void **iat, u64 *cell) {
         HANDLE h = CALL(fn_GetStdHandle, GetStdHandle)((u32)(-10 - (i32)i));
         st->fds[i].handle = h;
         u32 type = h ? CALL(fn_GetFileType, GetFileType)(h) : 0;
+        /* NUL is a character device as a console is, and only a console has a mode. ReadFile and WriteFile serve the other
+           devices: they are read as a pipe is, and reading NUL gives the end. */
+        u32 mode;
+        int console = type == 2 && (CALL(fn_GetConsoleMode, GetConsoleMode)(h, &mode) || CALL(fn_GetLastError, GetLastError)() == 5);
+        st->fds[i].device = type == 2 && !console;
         /* A program with windows has no standard streams: like /dev/null then. */
-        st->fds[i].kind = !h || h == (HANDLE)(i64)-1 ? K_NULL : type == 2 ? K_CONSOLE : type == 3 ? K_PIPE : K_FILE;
+        st->fds[i].kind = !h || h == (HANDLE)(i64)-1 ? K_NULL : console ? K_CONSOLE : type == 2 || type == 3 ? K_PIPE : K_FILE;
         st->fds[i].flags = i == 0 ? 0 : O_WRONLY;
         st->fds[i].lock = 0;       /* the three may be one file object, as with 2>&1 */
     }
@@ -215,50 +223,253 @@ static i64 new_fd(struct state *st, HANDLE h, u32 kind, u32 flags) {
 
 /* ------------------------------------------------------------------ paths */
 static u64 cstrlen(const char *s) { u64 n = 0; while (s[n]) n++; return n; }
+static int same_text(const char *a, const char *b) { while (*a && *a == *b) { a++; b++; } return *a == *b; }
+
+typedef u32 (API *fn_GetFullPathNameW)(const wchar *, u32, wchar *, wchar **);
+typedef u32 (API *fn_GetTempPathW)(u32, wchar *);
+
+static void *of_kernel(void **iat, const char *name) {
+    HANDLE kernel = CALL(fn_LoadLibraryA, LoadLibraryA)("kernel32.dll");
+    return (void *)CALL(fn_GetProcAddress, GetProcAddress)(kernel, name);
+}
+
+static int is_separator(int c) { return c == '/' || c == '\\'; }
+static int is_letter(int c) { return (c | 0x20) >= 'a' && (c | 0x20) <= 'z'; }
+static int starts_with(const char *s, const char *start) { while (*start) if (*s++ != *start++) return 0; return 1; }
+
+/* A full path below starts with "\\?\": Windows takes such a path as it is written, so a name keeps the dot or space at its
+   end, and a path may be longer than 260. Its root, "\\?\C:" or "\\?\UNC\server\share", is what ".." doesn't remove. */
+static u64 root_length(const wchar *w) {
+    u64 at = 4, parts = 1;
+    if (w[4] == 'U' && w[5] == 'N' && w[6] == 'C' && w[7] == '\\') { at = 8; parts = 2; }
+    while (parts--) {
+        while (w[at] && w[at] != '\\') at++;
+        if (parts && w[at]) at++;
+    }
+    return at;
+}
+
+/* Writes `from`, a full path of Windows, into `out` in that form, without a separator at its end. */
+static i64 verbatim(const wchar *from, wchar *out) {
+    const char *lead = "\\\\?\\";
+    u64 at = 0;
+    if (from[0] == '\\' && from[1] == '\\') {
+        if (from[2] == '?' && from[3] == '\\') from += 4;
+        else { from += 2; lead = "\\\\?\\UNC\\"; }
+    }
+    while (*lead) out[at++] = (u8)*lead++;
+    while (*from && at < PATH_UNITS - 2) out[at++] = *from++;
+    if (*from) return -ENAMETOOLONG;
+    while (at > 4 && out[at - 1] == '\\') at--;
+    out[at] = 0;
+    return (i64)at;
+}
+
+/* The current folder in that form. It is asked for further along in `out` than verbatim() writes, so that no other room
+   is needed: these frames are on a stack that nothing probes, and stay small. */
+static i64 current_folder(void **iat, wchar *out) {
+    u32 n = CALL(fn_GetCurrentDirectoryW, GetCurrentDirectoryW)(PATH_UNITS - 16, out + 8);
+    if (!n || n >= PATH_UNITS - 16) return -ENAMETOOLONG;
+    return verbatim(out + 8, out);
+}
+
+/* Windows takes a few names, such as NUL and COM1, for devices. Which ones, and where, differs between its versions, so
+   it is asked about `name`, the path as it would be written without "\\?\". Such a path is refused: taken exactly, it would
+   make a file that other programs can't remove. `last` is its last part. */
+static int is_device(void **iat, const wchar *name, const wchar *last) {
+    wchar full[32];
+    int c = last[0] | 0x20;
+    if (c != 'c' && c != 'p' && c != 'n' && c != 'a' && c != 'l') return 0;
+    fn_GetFullPathNameW get = (fn_GetFullPathNameW)of_kernel(iat, "GetFullPathNameW");
+    u32 n = get ? get(name, 32, full, 0) : 0;
+    return n >= 4 && n < 32 && full[0] == '\\' && full[1] == '\\' && full[2] == '.' && full[3] == '\\';
+}
+
+/* A name of Windows is units of UTF-16, where half of a pair may stand alone. std's names are bytes: such a half is the
+   three bytes that its number takes in UTF-8 ("WTF-8"), so that a name that was listed is the name that opens. Other bytes
+   that are no UTF-8 are no name, and nor is a pair written as two halves, which would be a second spelling of a name. */
+static i64 name_units(const char *from, u64 count, wchar *out, u64 room) {
+    const u8 *s = (const u8 *)from;
+    u64 at = 0;
+    int high = 0;
+    for (u64 i = 0; i < count;) {
+        u32 c = s[i], more = c < 0x80 ? 0 : (c & 0xe0) == 0xc0 ? 1 : (c & 0xf0) == 0xe0 ? 2 : (c & 0xf8) == 0xf0 ? 3 : 4;
+        if (more == 4 || i + more >= count) return -EINVAL;
+        if (more) c &= 0x3f >> more;
+        for (u32 k = 1; k <= more; k++) {
+            if ((s[i + k] & 0xc0) != 0x80) return -EINVAL;
+            c = c << 6 | (s[i + k] & 0x3f);
+        }
+        if ((more == 1 && c < 0x80) || (more == 2 && c < 0x800) || (more == 3 && c < 0x10000) || c > 0x10ffff) return -EINVAL;
+        if (high && c >= 0xdc00 && c < 0xe000) return -EINVAL;
+        high = c >= 0xd800 && c < 0xdc00;
+        if (at + 2 > room) return -ENAMETOOLONG;
+        if (c >= 0x10000) {
+            out[at++] = (wchar)(0xd800 + ((c - 0x10000) >> 10));
+            out[at++] = (wchar)(0xdc00 + ((c - 0x10000) & 0x3ff));
+        } else out[at++] = (wchar)c;
+        i += more + 1;
+    }
+    return (i64)at;
+}
+
+/* The other way: the bytes of `count` units, or -ERANGE if `room` doesn't take them. */
+static i64 name_bytes(const wchar *w, u64 count, char *out, u64 room) {
+    u64 at = 0;
+    for (u64 i = 0; i < count; i++) {
+        u32 c = w[i];
+        if (c >= 0xd800 && c < 0xdc00 && i + 1 < count && w[i + 1] >= 0xdc00 && w[i + 1] < 0xe000)
+            c = 0x10000 + ((c - 0xd800) << 10) + (w[++i] - 0xdc00);
+        u32 more = c < 0x80 ? 0 : c < 0x800 ? 1 : c < 0x10000 ? 2 : 3;
+        if (at + more + 1 > room) return -ERANGE;
+        out[at++] = (char)(more ? (0xf00 >> (more + 1) & 0xff) | (c >> (6 * more)) : c);
+        for (u32 k = more; k; k--) out[at++] = (char)(0x80 | ((c >> (6 * (k - 1))) & 0x3f));
+    }
+    return (i64)at;
+}
+
+/* The errno of a call on the path `w` that failed with `e`. Windows says "no such path" where Linux says ENOTDIR: the
+   path goes through a file. So the folders above are looked at, the nearest first. */
+static i64 path_errno(void **iat, const wchar *w, u32 e) {
+    if (e != 3) return errno_of(e);                       /* ERROR_PATH_NOT_FOUND */
+    wchar *p = (wchar *)w;                                /* cut for a moment, and put back */
+    u64 root = root_length(p), end = 0;
+    while (p[end]) end++;
+    while (end-- > root) {
+        if (p[end] != '\\' || end <= root) continue;
+        p[end] = 0;
+        u32 attributes = CALL(fn_GetFileAttributesW, GetFileAttributesW)(p);
+        p[end] = '\\';
+        if (attributes != 0xffffffffu) return attributes & 0x10 /* a folder */ ? -ENOENT : -ENOTDIR;
+    }
+    return -ENOENT;
+}
 
 /* Converts a Linux path to a Windows one in `out` (PATH_UNITS units). `base` is the directory that
- * a relative path is in, or 0 for the current directory. Returns the length, or a negative errno. */
+ * a relative path is in, or 0 for the current directory. Returns the length, or a negative errno.
+ *
+ * The path that comes out is full, has "\\?\" in front and no "." or "..": it names what the Linux path says, part by part,
+ * and Windows changes none of them. */
 static i64 win_path(void **iat, const char *path, const wchar *base, wchar *out) {
     u64 n = cstrlen(path);
     if (n == 0) return -ENOENT;
     if (n >= PATH_UNITS / 2) return -ENAMETOOLONG;
-    u64 at = 0;
     const char *p = path;
     /* std takes a path apart at '/' alone. So a program that refuses ".." in a name that it was given wouldn't see one next
        to a '\\', which Windows takes for a separator too. Nor would it see a colon, which on Windows names a hidden stream of
        a file. Neither gets through here. */
     for (u64 i = 0; i < n; i++) {
-        if (p[i] == ':' && !(i == 1 && ((p[0] | 0x20) >= 'a' && (p[0] | 0x20) <= 'z'))) return -EINVAL;
+        if (p[i] == ':' && !(i == 1 && is_letter(p[0]))) return -EINVAL;
         if (p[i] == '.' && p[i + 1] == '.') {
-            int starts = i == 0 || p[i - 1] == '/' || p[i - 1] == '\\', ends = p[i + 2] == 0 || p[i + 2] == '/' || p[i + 2] == '\\';
+            int starts = i == 0 || is_separator(p[i - 1]), ends = p[i + 2] == 0 || is_separator(p[i + 2]);
             if (starts && ends && ((i && p[i - 1] == '\\') || p[i + 2] == '\\')) return -EINVAL;
         }
     }
+    /* Windows' own names of pipes and devices go as they are written. */
+    if (starts_with(p, "\\\\.\\") || starts_with(p, "\\\\?\\")) {
+        i64 m = name_units(p, n, out, PATH_UNITS - 1);
+        if (m > 0) out[m] = 0;
+        return m;
+    }
+
+    /* Where the path starts: `from`, a full path of Windows, or with none the current folder. `only_root`: of that, the
+       root alone. */
+    wchar drive[4] = {0, ':', '\\', 0};
+    const wchar *from = base;
+    int only_root = 0, share = 0;
     if (p[0] == '/') {
         /* On Linux "//x" is "/x", and on Windows another computer's share. */
-        while (p[1] == '/' || p[1] == '\\') p++;
+        while (is_separator(p[1])) p++;
         /* "/c" or "/c/..." is drive C. "/" alone, or "/x/..." with a longer first part, is the
            current drive's root. */
-        if (((p[1] >= 'a' && p[1] <= 'z') || (p[1] >= 'A' && p[1] <= 'Z')) && (p[2] == '/' || p[2] == 0)) {
-            out[at++] = (wchar)(p[1] & ~0x20);
-            out[at++] = ':';
-            out[at++] = '\\';
-            p += p[2] ? 3 : 2;
+        if (starts_with(p + 1, "tmp") && (p[4] == '/' || p[4] == 0)) {
+            /* The user's folder for temporary files, as in Git Bash: std's temp_dir says "/tmp", and Windows has no such
+               folder. A folder \tmp of a drive is "/c/tmp". */
+            fn_GetTempPathW get = (fn_GetTempPathW)of_kernel(iat, "GetTempPathW");
+            u32 m = get ? get(PATH_UNITS - 16, out + 8) : 0;
+            if (!m || m >= PATH_UNITS - 16) return -ENOENT;
+            from = out + 8;
+            p += 4;
+        } else if (is_letter(p[1]) && (p[2] == '/' || p[2] == 0)) {
+            drive[0] = (wchar)(p[1] & ~0x20);
+            from = drive;
+            p += 2;
         } else {
-            out[at++] = '\\';
-            p += 1;
+            from = 0;
+            only_root = 1;
         }
-    } else if (base && !(p[1] == ':' && ((p[0] | 0x20) >= 'a' && (p[0] | 0x20) <= 'z'))) {
-        while (*base && at < PATH_UNITS / 2) out[at++] = *base++;
-        if (*base) return -ENAMETOOLONG;
-        if (at && out[at - 1] != '\\') out[at++] = '\\';
+    } else if (is_letter(p[0]) && p[1] == ':') {
+        drive[0] = (wchar)(p[0] & ~0x20);
+        if (is_separator(p[2])) from = drive;
+        else {
+            /* "c:x" is from where drive C is now. */
+            fn_GetFullPathNameW get = (fn_GetFullPathNameW)of_kernel(iat, "GetFullPathNameW");
+            drive[2] = 0;
+            u32 m = get ? get(drive, PATH_UNITS - 16, out + 8, 0) : 0;
+            if (!m || m >= PATH_UNITS - 16) return -ENOENT;
+            from = out + 8;
+        }
+        p += 2;
+    } else if (p[0] == '\\' && p[1] == '\\') {
+        share = 1;                                        /* another computer, spelled as Windows does */
+    } else if (p[0] == '\\') {
+        from = 0;
+        only_root = 1;
     }
-    i32 m = CALL(fn_MultiByteToWideChar, MultiByteToWideChar)(65001, 8, p, -1, out + at, (i32)(PATH_UNITS - at));
-    if (m <= 0) return -EINVAL;
-    at += (u64)m - 1;
-    for (u64 i = 0; i < at; i++) if (out[i] == '/') out[i] = '\\';
-    /* A path that ends with a separator (except a root) loses it. */
-    while (at > 3 && out[at - 1] == '\\') out[--at] = 0;
+
+    i64 len = share ? verbatim(L"\\\\?\\UNC", out) : from ? verbatim(from, out) : current_folder(iat, out);
+    if (len < 0) return len;
+    u64 at = (u64)len;
+    if (share) {
+        /* The server and the share are the root. */
+        for (int part = 0; part < 2; part++) {
+            while (is_separator(*p)) p++;
+            u64 count = 0;
+            while (p[count] && !is_separator(p[count])) count++;
+            if (!count) return -ENOENT;
+            out[at++] = '\\';
+            i64 m = name_units(p, count, out + at, PATH_UNITS - 2 - at);
+            if (m < 0) return m;
+            at += (u64)m;
+            p += count;
+        }
+        out[at] = 0;
+    }
+    u64 root = share ? at : root_length(out);
+    if (only_root) at = root;
+
+    u64 last = 0;                                          /* where the last part of the path begins in `out` */
+    for (;;) {
+        while (is_separator(*p)) p++;
+        if (!*p) break;
+        u64 count = 0;
+        while (p[count] && !is_separator(p[count])) count++;
+        if (count == 1 && p[0] == '.') { p += 1; continue; }
+        if (count == 2 && p[0] == '.' && p[1] == '.') {
+            while (at > root && out[at - 1] != '\\') at--;
+            if (at > root) at--;
+            last = 0;
+            p += 2;
+            continue;
+        }
+        if (at >= PATH_UNITS - 2) return -ENAMETOOLONG;
+        out[at++] = '\\';
+        i64 m = name_units(p, count, out + at, PATH_UNITS - 2 - at);
+        if (m < 0) return m;
+        if (m > 255) return -ENAMETOOLONG;
+        last = at;
+        at += (u64)m;
+        p += count;
+    }
+    if (at == root) out[at++] = '\\';                      /* the root folder itself */
+    out[at] = 0;
+    if (last) {
+        /* A name alone is read as a device more often than the same name in a folder that is written out. */
+        int alone = !base && path[1] != ':';
+        for (u64 i = 0; alone && i < n; i++) alone = !is_separator(path[i]);
+        const wchar *plain = !alone && out[5] == ':' ? out + 4 : out + last;
+        if (is_device(iat, plain, out + last)) return -EACCES;
+    }
     return (i64)at;
 }
 
@@ -273,19 +484,36 @@ static const wchar *dir_base(struct state *st, i64 dirfd, i64 *error) {
     return (const wchar *)(f->dir + DIR_BUFFER);   /* the path is kept after the listing buffer */
 }
 
-/* Windows path -> "/c/x" form, UTF-8, into buf. Returns length without the null or -ERANGE. */
+/* Windows path -> "/c/x" form, UTF-8, into buf. Returns length without the null or -ERANGE. A folder of another computer
+   stays "\\server\share/x", which win_path takes back. */
 static i64 linux_path(void **iat, const wchar *w, char *buf, u64 size) {
     u64 at = 0;
-    if (w[0] && w[1] == ':') {
+    int share = 0;
+    if (w[0] == '\\' && w[1] == '\\' && w[2] == '?' && w[3] == '\\') {
+        w += 4;
+        if (w[0] == 'U' && w[1] == 'N' && w[2] == 'C' && w[3] == '\\') { w += 4; share = 1; }
+    } else if (w[0] == '\\' && w[1] == '\\') {
+        w += 2;
+        share = 1;
+    }
+    if (share) {
+        if (size < 4) return -ERANGE;
+        buf[at++] = '\\';
+        buf[at++] = '\\';
+    } else if (w[0] && w[1] == ':') {
         if (size < 4) return -ERANGE;
         buf[at++] = '/';
         buf[at++] = (char)(w[0] | 0x20);
         w += 2;
     }
-    i32 n = CALL(fn_WideCharToMultiByte, WideCharToMultiByte)(65001, 0, w, -1, buf + at, (i32)(size - at), 0, 0);
-    if (n <= 0) return -ERANGE;
-    at += (u64)n - 1;
-    for (u64 i = 0; i < at; i++) if (buf[i] == '\\') buf[i] = '/';
+    u64 from = at, units = 0;
+    while (w[units]) units++;
+    i64 n = size > at ? name_bytes(w, units, buf + at, size - at - 1) : -ERANGE;
+    if (n < 0) return n;
+    at += (u64)n;
+    buf[at] = 0;
+    int parts = 0;
+    for (u64 i = from; i < at; i++) if (buf[i] == '\\' && (!share || ++parts > 1)) buf[i] = '/';
     if (at > 2 && buf[at - 1] == '/') buf[--at] = 0;
     if (at == 2 && buf[0] == '/') { buf[at++] = '/'; buf[at] = 0; }
     return (i64)at;
@@ -326,6 +554,27 @@ static int is_link_at(void **iat, const wchar *path) {
     int is = is_link(iat, h);
     CALL(fn_CloseHandle, CloseHandle)(h);
     return is;
+}
+
+/* What a handle of O_APPEND may do: FILE_GENERIC_WRITE without FILE_WRITE_DATA. Windows then puts each write at the end of
+   the file, as one step even among processes. */
+#define APPEND_ONLY 0x00120114u
+
+typedef HANDLE (API *fn_ReOpenFile)(HANDLE, u32, u32, u32);
+
+/* Makes the open file `length` bytes long, and leaves its position. `reopens`: the handle only appends or reads, so it
+   may not, and another handle of the same file is asked for. */
+static i64 set_length(void **iat, HANDLE h, i64 length, int reopens) {
+    i64 saved = 0;
+    CALL(fn_SetFilePointerEx, SetFilePointerEx)(h, 0, &saved, 1);
+    fn_ReOpenFile reopen = reopens ? (fn_ReOpenFile)of_kernel(iat, "ReOpenFile") : 0;
+    HANDLE writes = reopen ? reopen(h, GENERIC_WRITE, FILE_SHARE_ALL, 0) : h;
+    if (writes == INVALID_HANDLE) return errno_of(CALL(fn_GetLastError, GetLastError)());
+    i32 ok = CALL(fn_SetFilePointerEx, SetFilePointerEx)(writes, length, 0, 0) && CALL(fn_SetEndOfFile, SetEndOfFile)(writes);
+    u32 e = ok ? 0 : CALL(fn_GetLastError, GetLastError)();
+    if (writes != h) CALL(fn_CloseHandle, CloseHandle)(writes);
+    else CALL(fn_SetFilePointerEx, SetFilePointerEx)(h, saved, 0, 0);
+    return ok ? 0 : errno_of(e);
 }
 
 /* Opens the path in `w` as `flags` ask. Uses no state, so that opens of several threads don't wait for one another. */
@@ -397,6 +646,7 @@ static const wchar *unverbatim(const wchar *w) {
 static i64 pack_find(void **iat, struct state *st, const wchar *w) {
     if (!st->pack) return -1;
     wchar cwd[PACK_PATH];
+    if (w[0] == '\\' && w[1] == '\\' && w[2] == '?' && w[3] == '\\' && w[4] == 'U' && w[5] == 'N' && w[6] == 'C') return -1;
     w = unverbatim(w);
     const wchar *at = w, *then = 0;
     if (w[0] == '\\' && w[1] == '\\') return -1;
@@ -434,6 +684,14 @@ static i64 pack_find(void **iat, struct state *st, const wchar *w) {
     }
     if (in_root && next_part(&root, &part, &m)) return -1;
     return node;
+}
+
+/* A file of the pack is what a program reads, whatever lies on the disk: to remove or rename one would change nothing
+   that it sees, so it is refused. */
+static int packed_file(void **iat, struct state *st, const wchar *w) {
+    i64 node = pack_find(iat, st, w);
+    struct node e;
+    return node >= 0 && pack_entry(st, (u64)node, &e) && !e.kind;
 }
 
 /* Maps the pack that the environment names, if it does. */
@@ -477,29 +735,33 @@ static i64 open_path(void **iat, const wchar *w, u64 flags, HANDLE *out, int *ou
         is_dir = exists && (attributes & FILE_ATTRIBUTE_DIRECTORY);
     }
     if ((flags & O_DIRECTORY) && exists && !is_dir) return -ENOTDIR;
-    if ((flags & O_DIRECTORY) && !exists) return -ENOENT;
-    if (is_dir && (flags & O_ACCMODE) != 0 && !(flags & O_PATH)) return -EISDIR;
+    if ((flags & O_DIRECTORY) && !exists) return path_errno(iat, w, CALL(fn_GetLastError, GetLastError)());
+    if (is_dir && (flags & (O_ACCMODE | O_TRUNC)) != 0 && !(flags & O_PATH)) return -EISDIR;
 
     u32 access = 0;
     if (flags & O_PATH) access = FILE_READ_ATTRIBUTES;
     else if ((flags & O_ACCMODE) == O_WRONLY) access = GENERIC_WRITE;
     else if ((flags & O_ACCMODE) == O_RDWR) access = GENERIC_READ | GENERIC_WRITE;
     else access = GENERIC_READ;
+    int appends = (flags & O_APPEND) && (flags & O_ACCMODE) != 0 && !(flags & O_PATH);
+    if (appends) access = APPEND_ONLY | ((flags & O_ACCMODE) == O_RDWR ? GENERIC_READ : 0);
     if (is_dir) access = GENERIC_READ;
 
+    /* O_TRUNC cuts the file once it is open. CREATE_ALWAYS and TRUNCATE_EXISTING would refuse a hidden file, which Linux
+       has no such thing as, and a handle that only appends. */
     u32 disposition = 3;                                  /* OPEN_EXISTING */
     if ((flags & O_CREAT) && (flags & O_EXCL)) disposition = 1;   /* CREATE_NEW */
-    else if ((flags & O_CREAT) && (flags & O_TRUNC)) disposition = 2;   /* CREATE_ALWAYS */
     else if (flags & O_CREAT) disposition = 4;           /* OPEN_ALWAYS */
-    else if (flags & O_TRUNC) disposition = 5;           /* TRUNCATE_EXISTING */
 
     /* With O_NOFOLLOW the link itself is opened, and then refused, so that nothing can put a link there in between. */
     u32 how = flags & O_NOFOLLOW ? FILE_FLAG_OPEN_REPARSE_POINT : 0;
     if (how && (attributes & FILE_ATTRIBUTE_REPARSE_POINT) && exists && !is_link_at(iat, w)) how = 0;
-    if (how && exists && (disposition == 2 || disposition == 5) && is_link_at(iat, w)) return -ELOOP;
+    if (how && exists && (flags & O_TRUNC) && is_link_at(iat, w)) return -ELOOP;
     HANDLE h = CALL(fn_CreateFileW, CreateFileW)(w, access, FILE_SHARE_ALL, 0, disposition,
                                                  FILE_FLAG_BACKUP_SEMANTICS | 0x80 | how, 0);
-    if (h == INVALID_HANDLE) return errno_of(CALL(fn_GetLastError, GetLastError)());
+    if (h == INVALID_HANDLE) return path_errno(iat, w, CALL(fn_GetLastError, GetLastError)());
+    /* OPEN_ALWAYS says whether the file was there: only then is there something to cut. */
+    int was_there = disposition == 3 || (disposition == 4 && CALL(fn_GetLastError, GetLastError)() == 183);
     if (how && is_link(iat, h)) { CALL(fn_CloseHandle, CloseHandle)(h); return -ELOOP; }
     if (plain) {
         u8 standard[24];                                  /* FILE_STANDARD_INFO: its byte 21 says "a folder" */
@@ -512,6 +774,10 @@ static i64 open_path(void **iat, const wchar *w, u64 flags, HANDLE *out, int *ou
     }
     /* In any folder, names such as CON and COM1 are devices, and reading one could wait forever. */
     if (!is_dir && CALL(fn_GetFileType, GetFileType)(h) == 2) { CALL(fn_CloseHandle, CloseHandle)(h); return -EACCES; }
+    if ((flags & O_TRUNC) && was_there && !is_dir && !(flags & O_PATH)) {
+        i64 r = set_length(iat, h, 0, appends || !(flags & O_ACCMODE));
+        if (r < 0) { CALL(fn_CloseHandle, CloseHandle)(h); return r; }
+    }
     *out = h;
     *out_dir = is_dir;
     return 0;
@@ -579,6 +845,20 @@ static i64 do_open(void **iat, struct state *st, i64 dirfd, const char *path, u6
     return r < 0 ? r : keep_open(iat, st, h, is_dir, flags, w, len);
 }
 
+typedef i32 (API *fn_SetNamedPipeHandleState)(HANDLE, u32 *, u32 *, u32 *);
+
+/* Whether a pipe's reads and writes wait. Windows keeps it with the pipe's end, as Linux does with the file, so the
+   copies of a descriptor share it. A device that isn't a pipe stays as it is. */
+static i64 pipe_waits(void **iat, struct fd *f, u32 flags) {
+    u32 mode = (flags & O_NONBLOCK) != 0;               /* PIPE_NOWAIT */
+    if (!f->device) {
+        fn_SetNamedPipeHandleState set = (fn_SetNamedPipeHandleState)of_kernel(iat, "SetNamedPipeHandleState");
+        if (!set(f->handle, &mode, 0, 0)) return errno_of(CALL(fn_GetLastError, GetLastError)());
+    }
+    f->flags = (f->flags & ~(u32)O_NONBLOCK) | (flags & O_NONBLOCK);
+    return 0;
+}
+
 typedef i32 (API *fn_closesocket)(HANDLE);
 static void close_socket(struct state *st, HANDLE s);
 
@@ -626,7 +906,8 @@ static i64 do_read(void **iat, struct fd *f, u8 *buf, u64 len, i64 offset) {
     i32 ok = CALL(fn_ReadFile, ReadFile)(f->handle, buf, (u32)len, &got, 0);
     u32 e = ok ? 0 : CALL(fn_GetLastError, GetLastError)();
     if (offset >= 0) CALL(fn_SetFilePointerEx, SetFilePointerEx)(f->handle, saved, 0, 0);
-    if (!ok) return (e == 109 || e == 38) ? 0 : errno_of(e);   /* a closed pipe or the end */
+    /* 232: an empty pipe that doesn't wait. */
+    if (!ok) return (e == 109 || e == 38) ? 0 : e == 232 ? -EAGAIN : e == 5 ? -EBADF : errno_of(e);   /* a closed pipe or the end; no right */
     return got;
 }
 
@@ -668,20 +949,25 @@ static i64 do_write(void **iat, struct fd *f, const u8 *buf, u64 len, i64 offset
     if (offset >= 0) {
         if (!CALL(fn_SetFilePointerEx, SetFilePointerEx)(f->handle, 0, &saved, 1)) return -ESPIPE;
         CALL(fn_SetFilePointerEx, SetFilePointerEx)(f->handle, offset, 0, 0);
-    } else if (f->flags & O_APPEND) {
-        CALL(fn_SetFilePointerEx, SetFilePointerEx)(f->handle, 0, 0, 2);
     }
-    u64 done = 0;
+    u64 done = 0, most = 0x7fffffff;
     i64 result = 0;
     while (done < len) {
-        u32 part = len - done > 0x7fffffff ? 0x7fffffff : (u32)(len - done);
+        u32 part = len - done > most ? (u32)most : (u32)(len - done);
         u32 put = 0;
         if (!CALL(fn_WriteFile, WriteFile)(f->handle, buf + done, part, &put, 0)) {
-            result = errno_of(CALL(fn_GetLastError, GetLastError)());
+            u32 e = CALL(fn_GetLastError, GetLastError)();
+            result = e == 5 ? -EBADF : errno_of(e);      /* 5: the descriptor isn't open for writing */
             break;
         }
         done += put;
-        if (put == 0) break;
+        if (put) continue;
+        /* A pipe that doesn't wait takes all of a write or none of it. Linux takes a part of a long one. */
+        if (f->kind == K_PIPE) {
+            if (part > 4096) { most = part / 2; continue; }
+            result = -EAGAIN;
+        }
+        break;
     }
     if (offset >= 0) CALL(fn_SetFilePointerEx, SetFilePointerEx)(f->handle, saved, 0, 0);
     return done ? (i64)done : result;
@@ -736,7 +1022,7 @@ static i64 meta_of(void **iat, struct fd *f, struct meta *m) {
         return 0;
     }
     if (f->kind != K_FILE && f->kind != K_DIR) {
-        m->mode = f->kind == K_CONSOLE || f->kind == K_NULL ? 0020620 : f->kind == K_SOCKET ? 0140777
+        m->mode = f->kind == K_CONSOLE || f->kind == K_NULL || f->device ? 0020620 : f->kind == K_SOCKET ? 0140777
                 : f->kind == K_MEMORY ? 0100444 : 0010600;
         m->size = f->kind == K_MEMORY ? f->dir_used : 0;
         m->nlink = 1;
@@ -821,7 +1107,7 @@ static i64 meta_path(void **iat, struct state *st, const wchar *w, u64 flags, st
     int may_be_link = (flags & 0x100) && is_link_at(iat, w);   /* AT_SYMLINK_NOFOLLOW */
     HANDLE h = CALL(fn_CreateFileW, CreateFileW)(w, FILE_READ_ATTRIBUTES, FILE_SHARE_ALL, 0, 3,
                                                  FILE_FLAG_BACKUP_SEMANTICS | (may_be_link ? FILE_FLAG_OPEN_REPARSE_POINT : 0), 0);
-    if (h == INVALID_HANDLE) return errno_of(CALL(fn_GetLastError, GetLastError)());
+    if (h == INVALID_HANDLE) return path_errno(iat, w, CALL(fn_GetLastError, GetLastError)());
     struct fd tmp;
     zero(&tmp, sizeof tmp);
     tmp.handle = h;
@@ -832,6 +1118,15 @@ static i64 meta_path(void **iat, struct state *st, const wchar *w, u64 flags, st
     return r;
 }
 
+/* /dev/null is NUL here, which no folder holds: a character device that anyone reads and writes. */
+static int null_meta(const char *path, struct meta *m) {
+    if (!path || !same_text(path, "/dev/null")) return 0;
+    zero(m, sizeof *m);
+    m->mode = 0020666;
+    m->nlink = 1;
+    return 1;
+}
+
 /* Metadata of a path, relative to dirfd; or of dirfd itself with an empty path. */
 static i64 meta_at(void **iat, struct state *st, i64 dirfd, const char *path, u64 flags, struct meta *m) {
     if ((flags & AT_EMPTY_PATH) && path && path[0] == 0) {
@@ -839,6 +1134,7 @@ static i64 meta_at(void **iat, struct state *st, i64 dirfd, const char *path, u6
         if (!f) return -EBADF;
         return meta_of(iat, f, m);
     }
+    if (null_meta(path, m)) return 0;
     i64 error;
     const wchar *base = dir_base(st, dirfd, &error);
     if (error) return error;
@@ -848,34 +1144,68 @@ static i64 meta_at(void **iat, struct state *st, i64 dirfd, const char *path, u6
 }
 
 typedef i32 (API *fn_SetFileInformationByHandle)(HANDLE, i32, const void *, u32);
-typedef u32 (API *fn_GetFullPathNameW)(const wchar *, u32, wchar *, wchar **);
+
+/* Removes a read-only file or folder, which DeleteFileW and RemoveDirectoryW don't. Linux asks only the folder for leave
+   to remove a name, never the file, and std's programs make files read-only and remove them. Returns 0 or an errno. */
+static i64 delete_read_only(void **iat, const wchar *path) {
+    fn_SetFileInformationByHandle set = (fn_SetFileInformationByHandle)of_kernel(iat, "SetFileInformationByHandle");
+    u32 how = 1 | 2 | 0x10;         /* delete, with POSIX semantics, though it is read-only */
+    if (!set) return -EACCES;
+    HANDLE h = CALL(fn_CreateFileW, CreateFileW)(path, 0x00010000 /* DELETE */, FILE_SHARE_ALL, 0, 3,
+                                                 FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, 0);
+    if (h == INVALID_HANDLE) return errno_of(CALL(fn_GetLastError, GetLastError)());
+    i64 r = set(h, 21 /* FileDispositionInfoEx */, &how, sizeof how) ? 0 : errno_of(CALL(fn_GetLastError, GetLastError)());
+    CALL(fn_CloseHandle, CloseHandle)(h);
+    return r;
+}
 
 /* MoveFileExW doesn't replace a file that somebody holds open, which Linux does. This renames `path_a` over the file
    `path_b` as POSIX does: the name goes to the new file, and who holds the old one open keeps it. It does nothing if one
    of them holds it against deleting, or if either name is a folder. Returns whether it renamed. */
-static int rename_over(struct state *st, void **iat) {
+/* Where MoveFileExW refuses: over a read-only or open file, and over an empty folder. Returns 0, or why not: a
+   positive number of Windows'. */
+static u32 rename_over(struct state *st, void **iat) {
     u32 from = CALL(fn_GetFileAttributesW, GetFileAttributesW)(st->path_a);
     u32 to = CALL(fn_GetFileAttributesW, GetFileAttributesW)(st->path_b);
-    if (from == 0xffffffff || to == 0xffffffff || ((from | to) & FILE_ATTRIBUTE_DIRECTORY)) return 0;
+    if (from == 0xffffffff || to == 0xffffffff) return 5;       /* 5: what MoveFileExW said */
     HANDLE kernel = CALL(fn_LoadLibraryA, LoadLibraryA)("kernel32.dll");
     fn_SetFileInformationByHandle set =
         (fn_SetFileInformationByHandle)CALL(fn_GetProcAddress, GetProcAddress)(kernel, "SetFileInformationByHandle");
-    fn_GetFullPathNameW full = (fn_GetFullPathNameW)CALL(fn_GetProcAddress, GetProcAddress)(kernel, "GetFullPathNameW");
-    if (!set || !full) return 0;
+    if (!set) return 5;
     /* FILE_RENAME_INFO: flags, a handle that stays 0, the name's length in bytes, the name. */
     u8 *info = (u8 *)st->renaming;
-    u32 units = full(st->path_b, PATH_UNITS, (wchar *)(info + 20), 0);
-    if (!units || units >= PATH_UNITS) return 0;
+    u32 units = 0;
+    for (; st->path_b[units]; units++) ((wchar *)(info + 20))[units] = st->path_b[units];
+    ((wchar *)(info + 20))[units] = 0;
     *(u32 *)info = 1 | 2;                               /* replace if it exists, with POSIX semantics */
+    if (to & 1) *(u32 *)info |= 0x40;                   /* though it is read-only, as Linux' rename does */
     *(u64 *)(info + 8) = 0;
     *(u32 *)(info + 16) = units * 2;
     HANDLE h = CALL(fn_CreateFileW, CreateFileW)(st->path_a, 0x00010000 /* DELETE */, FILE_SHARE_ALL, 0, 3,
                                                  FILE_FLAG_BACKUP_SEMANTICS | 0x00200000 /* not through a link */, 0);
-    if (h == (HANDLE)-1) return 0;
-    i32 done = set(h, 22 /* FileRenameInfoEx */, info, 24 + units * 2);
+    if (h == (HANDLE)-1) return 5;
+    u32 why = set(h, 22 /* FileRenameInfoEx */, info, 24 + units * 2) ? 0 : CALL(fn_GetLastError, GetLastError)();
     CALL(fn_CloseHandle, CloseHandle)(h);
-    return done != 0;
+    return why;
 }
+/* Linux' rename puts a folder over an empty folder and a file over a file, and nothing over the other kind. MoveFileExW
+   may put a folder over a file, which is then gone, so the two are looked at first. Returns 0 if they may move. */
+static i64 same_kind(void **iat, struct state *st) {
+    u32 from = CALL(fn_GetFileAttributesW, GetFileAttributesW)(st->path_a);
+    if (from == 0xffffffffu) return 0;                    /* the move says why */
+    u32 to = CALL(fn_GetFileAttributesW, GetFileAttributesW)(st->path_b);
+    if (to == 0xffffffffu) return 0;
+    if ((from & 0x10) && !(to & 0x10)) return -ENOTDIR;
+    if (!(from & 0x10) && (to & 0x10)) return -EISDIR;
+    return 0;
+}
+
+/* The errno of a move that failed, which either name may be the cause of. */
+static i64 rename_errno(void **iat, struct state *st, u32 e) {
+    int from = CALL(fn_GetFileAttributesW, GetFileAttributesW)(st->path_a) == 0xffffffffu;
+    return path_errno(iat, from ? st->path_a : st->path_b, e);
+}
+
 typedef void (API *fn_GetSystemTimePreciseAsFileTime)(u64 *);
 
 static HANDLE open_attributes(void **iat, const wchar *path) {
@@ -951,12 +1281,11 @@ static i64 do_getdents(void **iat, struct state *st, struct fd *f, u8 *out, u64 
         u8 *e = f->dir + f->dir_at;
         u32 next = rd32(e);
         u32 attributes = rd32(e + 56);
-        u32 name_bytes = rd32(e + 60);
+        u32 units_of_name = rd32(e + 60);
         u64 file_id = rd64(e + 96);
         const wchar *name = (const wchar *)(e + 104);
         char utf8[1024];
-        i32 n = CALL(fn_WideCharToMultiByte, WideCharToMultiByte)(65001, 0, name, (i32)(name_bytes / 2),
-                                                                  utf8, sizeof utf8 - 1, 0, 0);
+        i64 n = name_bytes(name, units_of_name / 2, utf8, sizeof utf8 - 1);
         if (n < 0) n = 0;
         if (f->datagrams && pack_child(st, f->datagrams - 1, (const u8 *)utf8, (u64)n) >= 0) {   /* given already */
             if (next == 0) f->dir_at = f->dir_used;
@@ -976,7 +1305,7 @@ static i64 do_getdents(void **iat, struct state *st, struct fd *f, u8 *out, u64 
         /* A reparse point has its tag where others have the size of their extended attributes. A link isn't a folder, or what
            deletes a folder with all in it would go on where the link leads. */
         d[18] = leads_on(attributes, rd32(e + 64)) ? 10 : (attributes & FILE_ATTRIBUTE_DIRECTORY) ? 4 : 8;   /* DT_LNK, DT_DIR, DT_REG */
-        for (i32 i = 0; i < n; i++) d[19 + i] = (u8)utf8[i];
+        for (i64 i = 0; i < n; i++) d[19 + i] = (u8)utf8[i];
         put += reclen;
         if (next == 0) f->dir_at = f->dir_used;
         else f->dir_at += next;
@@ -1023,7 +1352,6 @@ typedef void (API *fn_Sleep)(u32);
 #define NET(type, name) ((type)(st->net[N_##name]))
 #define WSAEWOULDBLOCK 10035
 #define WSAEMSGSIZE 10040
-#define O_NONBLOCK 0x800
 #define SOCK_NONBLOCK 0x800
 
 static i64 net_error(u32 e) {
@@ -1175,16 +1503,39 @@ static i64 do_getsockopt(struct state *st, struct fd *f, u32 level, u32 option, 
 
 struct wsapoll { HANDLE socket; u16 events, revents; };
 
+typedef i32 (API *fn_PeekNamedPipe)(HANDLE, void *, u32, u32 *, u32 *, u32 *);
+typedef i32 (API *fn_QueryPerformance)(i64 *);
+
+/* Milliseconds since some time in the past. */
+static i64 now_millis(void **iat) {
+    i64 count = 0, each = 1;
+    ((fn_QueryPerformance)of_kernel(iat, "QueryPerformanceCounter"))(&count);
+    ((fn_QueryPerformance)of_kernel(iat, "QueryPerformanceFrequency"))(&each);
+    return count / each * 1000 + count % each * 1000 / each;
+}
+
+/* What poll says of the end that reads of a pipe: there are bytes, or the writer is gone. Another character device
+   answers as a file does, and so does the end that writes: it is always said to take more. */
+static u32 pipe_ready(void **iat, HANDLE pipe, u32 want) {
+    u32 there = 0;
+    fn_PeekNamedPipe peek = (fn_PeekNamedPipe)of_kernel(iat, "PeekNamedPipe");
+    if (peek(pipe, 0, 0, 0, &there, 0)) return there ? want & 1 : 0;
+    return CALL(fn_GetLastError, GetLastError)() == 109 ? 0x10 : want & 5;      /* 109: POLLHUP */
+}
+
 static i64 do_poll(void **iat, struct state *st, u8 *entries, u64 count, i64 timeout) {
     timeout = (i32)timeout;
     if (count > POLL_MOST) return -EINVAL;
+    /* For Windows' poll of the sockets, and beside it the pipes to look into: Windows has no wait for both. */
     struct wsapoll few[16], *w = few;
+    HANDLE few_pipes[16], *pipes = few_pipes;
     if (count > 16) {
-        w = CALL(fn_VirtualAlloc, VirtualAlloc)(0, count * sizeof(struct wsapoll), 0x3000, 4);
+        w = CALL(fn_VirtualAlloc, VirtualAlloc)(0, count * (sizeof(struct wsapoll) + sizeof(HANDLE)), 0x3000, 4);
         if (!w) return -ENOMEM;
+        pipes = (HANDLE *)(w + count);
     }
-    i64 ready = 0;
-    u32 sockets = 0;
+    i64 files = 0;                                      /* what is ready whatever happens */
+    u32 sockets = 0, looked = 0;
     CALL(fn_SRWLock, AcquireSRWLockShared)(&st->lock);
     for (u64 i = 0; i < count; i++) {
         u8 *e = entries + 8 * i;
@@ -1193,35 +1544,55 @@ static i64 do_poll(void **iat, struct state *st, u8 *entries, u64 count, i64 tim
         struct fd *f = fd < 0 ? 0 : fd_of(st, fd);
         w[i].socket = (HANDLE)(i64)-1;
         w[i].events = w[i].revents = 0;
+        pipes[i] = 0;
         if (f && f->kind == K_SOCKET) {
             w[i].socket = f->handle;
             w[i].events = (u16)((want & 1 ? 0x100 : 0) | (want & 4 ? 0x10 : 0));
             sockets++;
+        } else if (f && f->kind == K_PIPE && !(f->flags & O_ACCMODE) && !f->device) {
+            pipes[i] = f->handle;
+            looked++;
         } else if (fd >= 0) {
             now = f ? want & 5 : 0x20;                  /* a file is always ready */
-            if (now) ready++;
+            if (now) files++;
         }
         wr16(e + 6, now);
     }
     CALL(fn_SRWLock, ReleaseSRWLockShared)(&st->lock);
-    if (ready) timeout = 0;
-    i64 r = 0;
-    if (sockets) {
-        i32 n = NET(fn_WSAPoll, WSAPoll)(w, (u32)count, (i32)timeout);
-        if (n < 0) r = net_failed(st);
-        for (u64 i = 0; n > 0 && i < count; i++) {
-            u32 got = w[i].revents, now = 0;
-            if (w[i].socket == (HANDLE)(i64)-1 || !got) continue;
-            if (got & 0x300) now |= 1;
-            if (got & 0x10) now |= 4;
-            if (got & 1) now |= 8;
-            if (got & 2) now |= 0x10 | (w[i].events & 0x100 ? 1 : 0);   /* Linux says readable too at the end */
-            if (got & 4) now |= 0x20;
+    /* Without pipes, one wait as long as asked. With them, short ones, and another look after each. The look is taken
+       without the lock: it waits for a read of the same end that another thread has begun. */
+    i64 r = 0, ready, from = looked && timeout > 0 ? now_millis(iat) : 0;
+    for (u32 slice = 1;; slice = slice < 16 ? slice * 2 : slice) {
+        ready = files;
+        for (u64 i = 0; looked && i < count; i++) {
+            if (!pipes[i]) continue;
+            u32 now = pipe_ready(iat, pipes[i], entries[8 * i + 4] | entries[8 * i + 5] << 8);
             wr16(entries + 8 * i + 6, now);
             if (now) ready++;
         }
-    } else if (!ready && timeout) {
-        CALL(fn_Sleep, Sleep)(timeout < 0 ? 0xffffffffu : (u32)timeout);
+        i64 left = ready ? 0 : timeout;
+        if (looked && left) {
+            i64 passed = timeout > 0 ? now_millis(iat) - from : 0;
+            left = timeout < 0 || timeout - passed > slice ? slice : timeout - passed > 0 ? timeout - passed : 0;
+        }
+        if (sockets) {
+            i32 n = NET(fn_WSAPoll, WSAPoll)(w, (u32)count, (i32)left);
+            if (n < 0) { r = net_failed(st); break; }
+            for (u64 i = 0; n > 0 && i < count; i++) {
+                u32 got = w[i].revents, now = 0;
+                if (w[i].socket == (HANDLE)(i64)-1 || !got) continue;
+                if (got & 0x300) now |= 1;
+                if (got & 0x10) now |= 4;
+                if (got & 1) now |= 8;
+                if (got & 2) now |= 0x10 | (w[i].events & 0x100 ? 1 : 0);   /* Linux says readable too at the end */
+                if (got & 4) now |= 0x20;
+                wr16(entries + 8 * i + 6, now);
+                if (now) ready++;
+            }
+        } else if (left) {
+            CALL(fn_Sleep, Sleep)(left < 0 ? 0xffffffffu : (u32)left);
+        }
+        if (ready || !looked || !left) break;
     }
     if (w != few) CALL(fn_VirtualFree, VirtualFree)(w, 0, 0x8000);
     return r < 0 ? r : ready;
@@ -1237,7 +1608,12 @@ static i64 socket_call(void **iat, struct state *st, i64 nr, i64 *a, struct fd *
     switch (nr) {
     case 42:                                            /* connect */
         if ((r = address_in((const u8 *)a[1], a[2], address)) < 0) return r;
-        if (!NET(fn_with_address, connect)(s, address, (i32)a[2])) return 0;
+        if (!NET(fn_with_address, connect)(s, address, (i32)a[2])) {
+            /* With a peer, Linux does say that no one listens there, so the report that do_socket turned off comes back. */
+            u32 on = 1, got;
+            if (f->datagrams) NET(fn_WSAIoctl, WSAIoctl)(s, 0x9800000c, &on, 4, 0, 0, &got, 0, 0);
+            return 0;
+        }
         r = net_failed(st);
         return r == -EAGAIN ? -115 : r;
     case 43: case 288: {                                /* accept, accept4 */
@@ -1266,7 +1642,9 @@ static i64 socket_call(void **iat, struct state *st, i64 nr, i64 *a, struct fd *
         if (n >= 0) return n;
         r = net_failed(st);
         /* A datagram without an address, on a socket without a peer. */
-        return r == -107 && f->datagrams ? -89 : r == -110 ? -EAGAIN : r;
+        if (f->datagrams) r = r == -107 ? -89 : r == -104 ? -111 : r;
+        else if (r == -103) r = -EPIPE;                  /* the peer has closed */
+        return r == -110 ? -EAGAIN : r;
     }
     case 0: case 45: {                                  /* read, recvfrom */
         i32 length = (u64)a[2] > 0x7fffffff ? 0x7fffffff : (i32)a[2];
@@ -1281,6 +1659,7 @@ static i64 socket_call(void **iat, struct state *st, i64 nr, i64 *a, struct fd *
             if (e == WSAEMSGSIZE) n = length;           /* the rest of a long datagram is lost, as on Linux */
             else if (e == 10058) return 0;              /* reading was shut down */
             else if (e == 10060) return -EAGAIN;        /* SO_RCVTIMEO */
+            else if (e == 10054 && f->datagrams) return -111;   /* no one listens at the peer */
             else if (e == 10022 && f->datagrams) {      /* Windows wants a local address first; Linux would wait for one */
                 return -EAGAIN;
             } else return net_error(e);
@@ -1333,17 +1712,48 @@ static i64 socket_vector(void **iat, struct state *st, struct fd *f, struct iove
     return done;
 }
 
-static i64 dup_socket(void **iat, struct state *st, struct fd *f) {
+static i64 dup_socket(void **iat, struct state *st, HANDLE from, HANDLE *out) {
     u8 info[640];
-    if (NET(fn_WSADuplicateSocketW, WSADuplicateSocketW)(f->handle, CALL(fn_GetCurrentProcessId, GetCurrentProcessId)(), info))
+    if (NET(fn_WSADuplicateSocketW, WSADuplicateSocketW)(from, CALL(fn_GetCurrentProcessId, GetCurrentProcessId)(), info))
         return net_failed(st);
-    HANDLE s = NET(fn_WSASocketW, WSASocketW)(-1, -1, -1, info, 0, 0x81);
-    if (s == (HANDLE)(i64)-1) return net_failed(st);
-    u32 datagrams = f->datagrams;
-    i64 r = new_fd(st, s, K_SOCKET, f->flags);
-    if (r < 0) NET(fn_CloseHandle, closesocket)(s);
-    else st->fds[r].datagrams = datagrams;
-    return r;
+    *out = NET(fn_WSASocketW, WSASocketW)(-1, -1, -1, info, 0, 0x81);
+    return *out == (HANDLE)(i64)-1 ? net_failed(st) : 0;
+}
+
+/* A second descriptor of what `from` is: at `to`, which is closed first, or, with `to` < 0, at the first free one from
+   `least` on. A folder keeps its listing and its path, and a file that lies in memory its bytes. The copy of such a
+   file starts where the first one is, and moves on its own. The caller holds `lock` for itself alone. */
+static i64 copy_fd(void **iat, struct state *st, i64 from, i64 to, i64 least) {
+    struct fd copy = st->fds[from];
+    if (to < 0) {
+        for (to = least; to < MAX_FDS && st->fds[to].kind != K_FREE; to++) {}
+        if (to == MAX_FDS) return -EMFILE;
+    }
+    if (copy.kind == K_SOCKET) {
+        i64 r = dup_socket(iat, st, copy.handle, &copy.handle);
+        if (r < 0) return r;
+    } else if (copy.kind == K_NULL || !copy.handle) {
+        copy.handle = 0;                        /* no handle, or the invalid one, which would copy as this process */
+    } else {
+        HANDLE self = CALL(fn_GetCurrentProcess, GetCurrentProcess)();
+        if (!CALL(fn_DuplicateHandle, DuplicateHandle)(self, copy.handle, self, &copy.handle, 0, 0, 2))
+            return errno_of(CALL(fn_GetLastError, GetLastError)());
+    }
+    if (copy.dir && !(copy.kind == K_MEMORY && copy.datagrams)) {     /* the pack's bytes stay where they are */
+        u64 size = copy.kind == K_DIR ? DIR_BUFFER + PATH_UNITS * 2 : (u64)copy.dir_used + 1;
+        u8 *d = CALL(fn_VirtualAlloc, VirtualAlloc)(0, size, 0x3000, 4);
+        if (!d) {
+            if (copy.kind == K_DIR) CALL(fn_CloseHandle, CloseHandle)(copy.handle);
+            return -ENOMEM;
+        }
+        memcpy(d, copy.dir, copy.kind == K_DIR ? size : copy.dir_used);
+        copy.dir = d;
+    }
+    if (st->fds[to].kind != K_FREE) do_close(iat, st, to);
+    /* Copies of one file object share its lock. A socket and bytes in memory are used on their own. */
+    if (copy.kind == K_SOCKET || copy.kind == K_MEMORY) copy.lock = (u32)to;
+    st->fds[to] = copy;
+    return to;
 }
 
 /* ------------------------------------------------------------------ the two files that std's names need */
@@ -1410,7 +1820,6 @@ static i64 open_resolv(void **iat, struct state *st) {
     return fd;
 }
 
-static int same_text(const char *a, const char *b) { while (*a && *a == *b) { a++; b++; } return *a == *b; }
 
 static void close_socket(struct state *st, HANDLE s) { NET(fn_closesocket, closesocket)(s); }
 
@@ -1436,12 +1845,27 @@ struct args { i64 a[6]; };
 
 /* dispatch.S's window_procedure_entry puts r11 in the fifth argument. */
 
+/* Doubles the queue, or gives the first one. Under events_lock. Windows sends more than a program reads in time, and a
+   message that is dropped is a key or a click that never happened. */
+static void more_events(void **iat, struct state *st) {
+    u32 room = st->events_room ? st->events_room * 2 : EVENTS;
+    if (room > EVENTS_MOST) return;
+    struct event *ring = CALL(fn_VirtualAlloc, VirtualAlloc)(0, room * sizeof(struct event), 0x3000, 4);
+    if (!ring) return;
+    for (u32 i = 0; i < st->events_count; i++) ring[i] = st->events[(st->events_head + i) % st->events_room];
+    if (st->events) CALL(fn_VirtualFree, VirtualFree)(st->events, 0, 0x8000);
+    st->events = ring;
+    st->events_room = room;
+    st->events_head = 0;
+}
+
 __attribute__((used, ms_abi)) i64 window_procedure(HANDLE window, u32 message, u64 wparam, i64 lparam,
                                                    struct state *st) {
     void **iat = st->iat;
     CALL(fn_SRWLock, AcquireSRWLockExclusive)(&st->events_lock);
-    if (st->events_count < EVENTS) {
-        struct event *e = &st->events[(st->events_head + st->events_count) % EVENTS];
+    if (st->events_count == st->events_room) more_events(iat, st);
+    if (st->events_count < st->events_room) {
+        struct event *e = &st->events[(st->events_head + st->events_count) % st->events_room];
         e->window = (u64)window;
         e->message = message;
         e->wparam = wparam;
@@ -1502,7 +1926,7 @@ static i64 win32(void **iat, struct state *st, i64 nr, struct args *a) {
             struct event *e = &st->events[st->events_head];
             u8 *out = (u8 *)A0;
             wr64(out, e->window); wr64(out + 8, e->message); wr64(out + 16, e->wparam); wr64(out + 24, e->lparam);
-            st->events_head = (st->events_head + 1) % EVENTS;
+            st->events_head = (st->events_head + 1) % st->events_room;
             st->events_count--;
             got = 1;
         }
@@ -1676,6 +2100,7 @@ static i64 stat_beside(void **iat, struct state *st, i64 dirfd, const char *path
         let_go(iat, held);
         return r;
     }
+    if (null_meta(path, m)) return 0;
     i64 slot = scratch_take(iat, st);
     if (slot < 0) return NOT_MINE;
     i64 len = path_at(iat, st, dirfd, path, st->scratch[slot]);
@@ -1727,7 +2152,7 @@ static i64 file_call(void **iat, struct state *st, i64 nr, struct args *a) {
         if ((r = meta_of(iat, f, &m)) == 0) fill_stat((u8 *)A1, &m);
         break;
     default:                                            /* lseek */
-        if (f->kind == K_NULL) r = 0;
+        if (f->kind == K_NULL || f->device) r = 0;
         else if (f->kind == K_MEMORY && f->datagrams) r = seek_packed(f, A1, A2);
         else if (f->kind != K_FILE) r = -ESPIPE;
         else {
@@ -1738,6 +2163,50 @@ static i64 file_call(void **iat, struct state *st, i64 nr, struct args *a) {
     }
     let_go(iat, held);
     return r;
+}
+
+typedef u32 (API *fn_GetModuleFileNameW)(HANDLE, wchar *, u32);
+
+/* What /proc/self/exe links to, which std's current_exe reads. As readlink does, it cuts what the buffer has no room for. */
+static i64 program_path(void **iat, struct state *st, char *buf, u64 size) {
+    fn_GetModuleFileNameW get = (fn_GetModuleFileNameW)of_kernel(iat, "GetModuleFileNameW");
+    u32 n = get ? get(0, st->path_a, PATH_UNITS) : 0;
+    if (!n || n >= PATH_UNITS) return -ENOENT;
+    if ((i32)size <= 0) return -EINVAL;
+    char *text = (char *)st->path_b;
+    i64 length = linux_path(iat, st->path_a, text, sizeof st->path_b);
+    if (length < 0) return length;
+    if ((u64)length > size) length = (i64)size;
+    for (i64 i = 0; i < length; i++) buf[i] = text[i];
+    return length;
+}
+
+/* A write that the disk refuses may be told here alone, so a failed flush is said. Windows flushes through a handle that
+   may write and Linux through any, so a file that is open for reading gets such a handle. A read-only file refuses one:
+   nothing was written to it through this descriptor. */
+static i64 flush_file(void **iat, struct fd *f) {
+    if (CALL(fn_FlushFileBuffers, FlushFileBuffers)(f->handle)) return 0;
+    u32 e = CALL(fn_GetLastError, GetLastError)();
+    if (e != 5 || (f->flags & O_ACCMODE)) return errno_of(e);
+    fn_ReOpenFile reopen = (fn_ReOpenFile)of_kernel(iat, "ReOpenFile");
+    HANDLE writes = reopen ? reopen(f->handle, GENERIC_WRITE, FILE_SHARE_ALL, 0) : INVALID_HANDLE;
+    if (writes == INVALID_HANDLE) return 0;
+    i64 r = CALL(fn_FlushFileBuffers, FlushFileBuffers)(writes) ? 0 : errno_of(CALL(fn_GetLastError, GetLastError)());
+    CALL(fn_CloseHandle, CloseHandle)(writes);
+    return r;
+}
+
+static i64 change_folder(void **iat, struct state *st, const char *path) {
+    i64 len = win_path(iat, path, 0, st->path_a);
+    if (len < 0) return len;
+    wchar *w = st->path_a;
+    /* SetCurrentDirectoryW takes no "\\?\", so it would drop a dot or space at the end of a name and go elsewhere. */
+    for (i64 i = 4; i < len; i++)
+        if ((w[i] == '.' || w[i] == ' ') && (w[i + 1] == '\\' || !w[i + 1])) return -EINVAL;
+    if (w[4] == 'U' && w[5] == 'N' && w[6] == 'C' && w[7] == '\\') { w += 6; w[0] = '\\'; }
+    else if (w[5] == ':') w += 4;
+    if (!CALL(fn_SetCurrentDirectoryW, SetCurrentDirectoryW)(w)) return path_errno(iat, w, CALL(fn_GetLastError, GetLastError)());
+    return 0;
 }
 
 static i64 call_locked(void **iat, struct state *st, i64 nr, struct args *a) {
@@ -1811,6 +2280,7 @@ static i64 call_locked(void **iat, struct state *st, i64 nr, struct args *a) {
     case 8: {                                           /* lseek */
         if (!(f = fd_of(st, A0))) return -EBADF;
         if (f->kind == K_NULL) return 0;
+        if (f->device) return 0;
         if (f->kind == K_MEMORY && f->datagrams) return seek_packed(f, A1, A2);
         if (f->kind != K_FILE) return -ESPIPE;
         i64 to = 0;
@@ -1845,16 +2315,13 @@ static i64 call_locked(void **iat, struct state *st, i64 nr, struct args *a) {
         return r < 0 ? r : r + 1;
     }
     case 80:                                            /* chdir */
-        if ((r = win_path(iat, (const char *)A0, 0, st->path_a)) < 0) return r;
-        if (!CALL(fn_SetCurrentDirectoryW, SetCurrentDirectoryW)(st->path_a))
-            return errno_of(CALL(fn_GetLastError, GetLastError)());
-        return 0;
+        return change_folder(iat, st, (const char *)A0);
     case 83: case 258: {                                /* mkdir, mkdirat */
         const wchar *base = nr == 83 ? 0 : dir_base(st, A0, &error);
         if (nr == 258 && error) return error;
         if ((r = win_path(iat, (const char *)(nr == 83 ? A0 : A1), base, st->path_a)) < 0) return r;
         if (!CALL(fn_CreateDirectoryW, CreateDirectoryW)(st->path_a, 0))
-            return errno_of(CALL(fn_GetLastError, GetLastError)());
+            return path_errno(iat, st->path_a, CALL(fn_GetLastError, GetLastError)());
         return 0;
     }
     case 84: case 87: case 263: {                       /* rmdir, unlink, unlinkat */
@@ -1862,13 +2329,17 @@ static i64 call_locked(void **iat, struct state *st, i64 nr, struct args *a) {
         if (nr == 263 && error) return error;
         if ((r = win_path(iat, (const char *)(nr == 263 ? A1 : A0), base, st->path_a)) < 0) return r;
         int dir = nr == 84 || (nr == 263 && (A2 & AT_REMOVEDIR));
+        if (!dir && packed_file(iat, st, st->path_a)) return -EROFS;
         i32 ok = dir ? CALL(fn_RemoveDirectoryW, RemoveDirectoryW)(st->path_a)
                      : CALL(fn_DeleteFileW, DeleteFileW)(st->path_a);
         if (!ok) {
             u32 e = CALL(fn_GetLastError, GetLastError)();
             /* A link to a folder goes as a folder does, and what it leads to stays. */
             if (!dir && e == 5 && is_link_at(iat, st->path_a) && CALL(fn_RemoveDirectoryW, RemoveDirectoryW)(st->path_a)) return 0;
-            return (!dir && e == 5 && (CALL(fn_GetFileAttributesW, GetFileAttributesW)(st->path_a) & 0x10)) ? -EISDIR : errno_of(e);
+            u32 attributes = e == 5 ? CALL(fn_GetFileAttributesW, GetFileAttributesW)(st->path_a) : 0xffffffffu;
+            if (attributes == 0xffffffffu) return path_errno(iat, st->path_a, e);
+            if (!dir && (attributes & FILE_ATTRIBUTE_DIRECTORY)) return -EISDIR;
+            return attributes & 1 /* read-only */ ? delete_read_only(iat, st->path_a) : path_errno(iat, st->path_a, e);
         }
         return 0;
     }
@@ -1881,10 +2352,16 @@ static i64 call_locked(void **iat, struct state *st, i64 nr, struct args *a) {
         if (nr != 82 && error) return error;
         if ((r = win_path(iat, from, base_from, st->path_a)) < 0) return r;
         if ((r = win_path(iat, to, base_to, st->path_b)) < 0) return r;
+        if (packed_file(iat, st, st->path_a) || packed_file(iat, st, st->path_b)) return -EROFS;
         u32 replace = (nr == 316 && (A4 & 1)) ? 0 : 1;   /* RENAME_NOREPLACE */
+        if (replace && (r = same_kind(iat, st)) < 0) return r;
         if (!CALL(fn_MoveFileExW, MoveFileExW)(st->path_a, st->path_b, replace | 2)) {
             u32 e = CALL(fn_GetLastError, GetLastError)();
-            if (!(e == 5 && replace && rename_over(st, iat))) return errno_of(e);
+            if (e == 5 && replace) {
+                u32 why = rename_over(st, iat);
+                if (!why || why == 145) e = why;        /* done, or the folder that is to go isn't empty */
+            }
+            if (e) return rename_errno(iat, st, e);
         }
         return 0;
     }
@@ -1892,67 +2369,50 @@ static i64 call_locked(void **iat, struct state *st, i64 nr, struct args *a) {
         HANDLE h;
         i64 opened = -1;
         void *held = 0;                                 /* a file that is opened here is seen by no other thread */
+        int appends = 0;
         if (nr == 76) {
             if ((opened = do_open(iat, st, AT_FDCWD, (const char *)A0, O_WRONLY)) < 0) return opened;
             h = st->fds[opened].handle;
         } else {
             if (!(f = fd_of(st, A0))) return -EBADF;
+            if (f->kind == K_FILE && !(f->flags & O_ACCMODE)) return -EINVAL;   /* not open for writing */
             h = f->handle;
+            appends = (f->flags & O_APPEND) != 0;
             held = &st->fd_locks[f->lock];
         }
-        i64 saved = 0;
         if (held) CALL(fn_SRWLock, AcquireSRWLockExclusive)(held);
-        CALL(fn_SetFilePointerEx, SetFilePointerEx)(h, 0, &saved, 1);
-        i32 ok = CALL(fn_SetFilePointerEx, SetFilePointerEx)(h, A1, 0, 0) && CALL(fn_SetEndOfFile, SetEndOfFile)(h);
-        u32 e = ok ? 0 : CALL(fn_GetLastError, GetLastError)();
-        CALL(fn_SetFilePointerEx, SetFilePointerEx)(h, saved, 0, 0);
+        r = set_length(iat, h, A1, appends);
         if (held) CALL(fn_SRWLock, ReleaseSRWLockExclusive)(held);
         if (opened >= 0) do_close(iat, st, opened);
-        return ok ? 0 : errno_of(e);
+        return r;
     }
     case 74: case 75:                                   /* fsync, fdatasync */
         if (!(f = fd_of(st, A0))) return -EBADF;
-        if (f->kind == K_FILE) CALL(fn_FlushFileBuffers, FlushFileBuffers)(f->handle);
-        return 0;
+        return f->kind == K_FILE ? flush_file(iat, f) : 0;
     case 21: case 269: case 439: {                      /* access, faccessat, faccessat2 */
         const wchar *base = nr == 21 ? 0 : dir_base(st, A0, &error);
         if (nr != 21 && error) return error;
+        if (null_meta((const char *)(nr == 21 ? A0 : A1), &m)) return (nr == 21 ? A1 : A2) & 1 ? -EACCES : 0;   /* X_OK */
         if ((r = win_path(iat, (const char *)(nr == 21 ? A0 : A1), base, st->path_a)) < 0) return r;
         if (pack_find(iat, st, st->path_a) >= 0) return (u64)(nr == 21 ? A1 : A2) & 2 ? -EROFS : 0;
         u32 attributes = CALL(fn_GetFileAttributesW, GetFileAttributesW)(st->path_a);
-        if (attributes == 0xffffffffu) return errno_of(CALL(fn_GetLastError, GetLastError)());
+        if (attributes == 0xffffffffu) return path_errno(iat, st->path_a, CALL(fn_GetLastError, GetLastError)());
         u64 mode = (u64)(nr == 21 ? A1 : A2);
         if ((mode & 2) && (attributes & FILE_ATTRIBUTE_READONLY) && !(attributes & FILE_ATTRIBUTE_DIRECTORY)) return -EACCES;
         return 0;
     }
-    case 89: case 267:                                  /* readlink, readlinkat: no links here */
-        return -EINVAL;
-    case 32: case 33: case 292: {                       /* dup, dup2, dup3 */
-        if (!(f = fd_of(st, A0))) return -EBADF;
-        if (f->kind == K_MEMORY) return -EINVAL;
-        if (f->kind == K_NULL && !f->handle && nr == 32) return new_fd(st, 0, K_NULL, f->flags);
-        if (f->kind == K_SOCKET) return nr == 32 ? dup_socket(iat, st, f) : -EINVAL;
-        HANDLE copy;
-        HANDLE self = CALL(fn_GetCurrentProcess, GetCurrentProcess)();
-        if (!CALL(fn_DuplicateHandle, DuplicateHandle)(self, f->handle, self, &copy, 0, 0, 2))
-            return errno_of(CALL(fn_GetLastError, GetLastError)());
-        if (nr == 32) {
-            r = new_fd(st, copy, f->kind, f->flags);
-            if (r < 0) CALL(fn_CloseHandle, CloseHandle)(copy);
-            else st->fds[r].lock = f->lock;
-            return r;
-        }
-        A1 = (i32)A1;
-        if (A1 < 0 || A1 >= MAX_FDS) { CALL(fn_CloseHandle, CloseHandle)(copy); return -EBADF; }
-        if (A1 == (i32)A0) { CALL(fn_CloseHandle, CloseHandle)(copy); return nr == 292 ? -EINVAL : A1; }
-        if (st->fds[A1].kind != K_FREE) do_close(iat, st, A1);
-        zero(&st->fds[A1], sizeof(struct fd));
-        st->fds[A1].handle = copy;
-        st->fds[A1].kind = f->kind == K_DIR ? K_FILE : f->kind;
-        st->fds[A1].flags = f->flags;
-        st->fds[A1].lock = f->lock;
-        return A1;
+    case 89: case 267: {                                /* readlink, readlinkat: no links but one */
+        const char *name = (const char *)(nr == 89 ? A0 : A1);
+        if (!name || !same_text(name, "/proc/self/exe")) return -EINVAL;
+        return program_path(iat, st, (char *)(nr == 89 ? A1 : A2), (u64)(nr == 89 ? A2 : A3));
     }
+    case 32: case 33: case 292:                         /* dup, dup2, dup3 */
+        if (!fd_of(st, A0)) return -EBADF;
+        if (nr == 32) return copy_fd(iat, st, (i32)A0, -1, 0);
+        A1 = (i32)A1;
+        if (A1 < 0 || A1 >= MAX_FDS) return -EBADF;
+        if (A1 == (i32)A0) return nr == 292 ? -EINVAL : A1;
+        return copy_fd(iat, st, (i32)A0, A1, 0);
     case 22: case 293: {                                /* pipe, pipe2 */
         HANDLE ends[2];
         if (!CALL(fn_CreatePipe, CreatePipe)(&ends[0], &ends[1], 0, 65536))
@@ -1963,6 +2423,13 @@ static i64 call_locked(void **iat, struct state *st, i64 nr, struct args *a) {
             if (rd >= 0) do_close(iat, st, rd);
             CALL(fn_CloseHandle, CloseHandle)(ends[1]);
             return wr;
+        }
+        if (nr == 293 && (A1 & O_NONBLOCK)) {
+            if ((r = pipe_waits(iat, &st->fds[rd], (u32)A1)) < 0 || (r = pipe_waits(iat, &st->fds[wr], O_WRONLY | (u32)A1)) < 0) {
+                do_close(iat, st, rd);
+                do_close(iat, st, wr);
+                return r;
+            }
         }
         ((i32 *)A0)[0] = (i32)rd;
         ((i32 *)A0)[1] = (i32)wr;
@@ -1977,12 +2444,14 @@ static i64 call_locked(void **iat, struct state *st, i64 nr, struct args *a) {
                 set_blocking(st, f->handle, (A2 & O_NONBLOCK) != 0);
                 f->flags = (f->flags & ~(u32)O_NONBLOCK) | (u32)(A2 & O_NONBLOCK);
             }
+            /* A file's handle appends or doesn't from the open on: to say yes and overwrite would lose data. */
+            if (f->kind == K_FILE && ((u32)A2 ^ f->flags) & O_APPEND) return -EINVAL;
+            if (f->kind == K_PIPE) return pipe_waits(iat, f, (u32)A2);
             return 0;
         case 3: return f->flags;                        /* F_GETFL */
-        case 0: case 1030: {                            /* F_DUPFD, F_DUPFD_CLOEXEC */
-            struct args d = {{A0, 0, 0, 0, 0, 0}};
-            return call_locked(iat, st, 32, &d);
-        }
+        case 0: case 1030:                              /* F_DUPFD, F_DUPFD_CLOEXEC */
+            if (A2 < 0 || A2 >= MAX_FDS) return -EINVAL;
+            return copy_fd(iat, st, (i32)A0, -1, A2);
         default: return -EINVAL;
         }
     }
@@ -2043,7 +2512,7 @@ static i64 call_locked(void **iat, struct state *st, i64 nr, struct args *a) {
         if (nr != 90 && error) return error;
         if ((r = win_path(iat, (const char *)(nr == 90 ? A0 : A1), base, st->path_a)) < 0) return r;
         HANDLE h = open_attributes(iat, st->path_a);
-        if (h == INVALID_HANDLE) return errno_of(CALL(fn_GetLastError, GetLastError)());
+        if (h == INVALID_HANDLE) return path_errno(iat, st->path_a, CALL(fn_GetLastError, GetLastError)());
         r = change_attributes(iat, h, 0, (u32)(nr == 90 ? A1 : A2));
         CALL(fn_CloseHandle, CloseHandle)(h);
         return r;
@@ -2057,7 +2526,7 @@ static i64 call_locked(void **iat, struct state *st, i64 nr, struct args *a) {
         if (error) return error;
         if ((r = win_path(iat, (const char *)A1, base, st->path_a)) < 0) return r;
         HANDLE h = open_attributes(iat, st->path_a);
-        if (h == INVALID_HANDLE) return errno_of(CALL(fn_GetLastError, GetLastError)());
+        if (h == INVALID_HANDLE) return path_errno(iat, st->path_a, CALL(fn_GetLastError, GetLastError)());
         r = change_attributes(iat, h, (const i64 *)A2, 0);
         CALL(fn_CloseHandle, CloseHandle)(h);
         return r;
