@@ -216,49 +216,188 @@ static i64 new_fd(struct state *st, HANDLE h, u32 kind, u32 flags) {
 /* ------------------------------------------------------------------ paths */
 static u64 cstrlen(const char *s) { u64 n = 0; while (s[n]) n++; return n; }
 
+typedef u32 (API *fn_GetFullPathNameW)(const wchar *, u32, wchar *, wchar **);
+
+static void *of_kernel(void **iat, const char *name) {
+    HANDLE kernel = CALL(fn_LoadLibraryA, LoadLibraryA)("kernel32.dll");
+    return (void *)CALL(fn_GetProcAddress, GetProcAddress)(kernel, name);
+}
+
+static int is_separator(int c) { return c == '/' || c == '\\'; }
+static int is_letter(int c) { return (c | 0x20) >= 'a' && (c | 0x20) <= 'z'; }
+static int starts_with(const char *s, const char *start) { while (*start) if (*s++ != *start++) return 0; return 1; }
+
+/* A full path below starts with "\\?\": Windows takes such a path as it is written, so a name keeps the dot or space at its
+   end, and a path may be longer than 260. Its root, "\\?\C:" or "\\?\UNC\server\share", is what ".." doesn't remove. */
+static u64 root_length(const wchar *w) {
+    u64 at = 4, parts = 1;
+    if (w[4] == 'U' && w[5] == 'N' && w[6] == 'C' && w[7] == '\\') { at = 8; parts = 2; }
+    while (parts--) {
+        while (w[at] && w[at] != '\\') at++;
+        if (parts && w[at]) at++;
+    }
+    return at;
+}
+
+/* Writes `from`, a full path of Windows, into `out` in that form, without a separator at its end. */
+static i64 verbatim(const wchar *from, wchar *out) {
+    const char *lead = "\\\\?\\";
+    u64 at = 0;
+    if (from[0] == '\\' && from[1] == '\\') {
+        if (from[2] == '?' && from[3] == '\\') from += 4;
+        else { from += 2; lead = "\\\\?\\UNC\\"; }
+    }
+    while (*lead) out[at++] = (u8)*lead++;
+    while (*from && at < PATH_UNITS - 2) out[at++] = *from++;
+    if (*from) return -ENAMETOOLONG;
+    while (at > 4 && out[at - 1] == '\\') at--;
+    out[at] = 0;
+    return (i64)at;
+}
+
+/* The current folder in that form. It is asked for further along in `out` than verbatim() writes, so that no other room
+   is needed: these frames are on a stack that nothing probes, and stay small. */
+static i64 current_folder(void **iat, wchar *out) {
+    u32 n = CALL(fn_GetCurrentDirectoryW, GetCurrentDirectoryW)(PATH_UNITS - 16, out + 8);
+    if (!n || n >= PATH_UNITS - 16) return -ENAMETOOLONG;
+    return verbatim(out + 8, out);
+}
+
+/* Windows takes a few names, such as NUL and COM1, for devices. Which ones, and where, differs between its versions, so
+   it is asked about `name`, the path as it would be written without "\\?\". Such a path is refused: taken exactly, it would
+   make a file that other programs can't remove. `last` is its last part. */
+static int is_device(void **iat, const wchar *name, const wchar *last) {
+    wchar full[32];
+    int c = last[0] | 0x20;
+    if (c != 'c' && c != 'p' && c != 'n' && c != 'a' && c != 'l') return 0;
+    fn_GetFullPathNameW get = (fn_GetFullPathNameW)of_kernel(iat, "GetFullPathNameW");
+    u32 n = get ? get(name, 32, full, 0) : 0;
+    return n >= 4 && n < 32 && full[0] == '\\' && full[1] == '\\' && full[2] == '.' && full[3] == '\\';
+}
+
+/* The units of `count` bytes of a name in `out`, which has room for `room`, or a negative errno. */
+static i64 name_units(void **iat, const char *from, u64 count, wchar *out, u64 room) {
+    i32 m = CALL(fn_MultiByteToWideChar, MultiByteToWideChar)(65001, 8, from, (i32)count, out, (i32)room);
+    return m > 0 ? m : -EINVAL;
+}
+
 /* Converts a Linux path to a Windows one in `out` (PATH_UNITS units). `base` is the directory that
- * a relative path is in, or 0 for the current directory. Returns the length, or a negative errno. */
+ * a relative path is in, or 0 for the current directory. Returns the length, or a negative errno.
+ *
+ * The path that comes out is full, has "\\?\" in front and no "." or "..": it names what the Linux path says, part by part,
+ * and Windows changes none of them. */
 static i64 win_path(void **iat, const char *path, const wchar *base, wchar *out) {
     u64 n = cstrlen(path);
     if (n == 0) return -ENOENT;
     if (n >= PATH_UNITS / 2) return -ENAMETOOLONG;
-    u64 at = 0;
     const char *p = path;
     /* std takes a path apart at '/' alone. So a program that refuses ".." in a name that it was given wouldn't see one next
        to a '\\', which Windows takes for a separator too. Nor would it see a colon, which on Windows names a hidden stream of
        a file. Neither gets through here. */
     for (u64 i = 0; i < n; i++) {
-        if (p[i] == ':' && !(i == 1 && ((p[0] | 0x20) >= 'a' && (p[0] | 0x20) <= 'z'))) return -EINVAL;
+        if (p[i] == ':' && !(i == 1 && is_letter(p[0]))) return -EINVAL;
         if (p[i] == '.' && p[i + 1] == '.') {
-            int starts = i == 0 || p[i - 1] == '/' || p[i - 1] == '\\', ends = p[i + 2] == 0 || p[i + 2] == '/' || p[i + 2] == '\\';
+            int starts = i == 0 || is_separator(p[i - 1]), ends = p[i + 2] == 0 || is_separator(p[i + 2]);
             if (starts && ends && ((i && p[i - 1] == '\\') || p[i + 2] == '\\')) return -EINVAL;
         }
     }
+    /* Windows' own names of pipes and devices go as they are written. */
+    if (starts_with(p, "\\\\.\\") || starts_with(p, "\\\\?\\")) {
+        i64 m = name_units(iat, p, n, out, PATH_UNITS - 1);
+        if (m > 0) out[m] = 0;
+        return m;
+    }
+
+    /* Where the path starts: `from`, a full path of Windows, or with none the current folder. `only_root`: of that, the
+       root alone. */
+    wchar drive[4] = {0, ':', '\\', 0};
+    const wchar *from = base;
+    int only_root = 0, share = 0;
     if (p[0] == '/') {
         /* On Linux "//x" is "/x", and on Windows another computer's share. */
-        while (p[1] == '/' || p[1] == '\\') p++;
+        while (is_separator(p[1])) p++;
         /* "/c" or "/c/..." is drive C. "/" alone, or "/x/..." with a longer first part, is the
            current drive's root. */
-        if (((p[1] >= 'a' && p[1] <= 'z') || (p[1] >= 'A' && p[1] <= 'Z')) && (p[2] == '/' || p[2] == 0)) {
-            out[at++] = (wchar)(p[1] & ~0x20);
-            out[at++] = ':';
-            out[at++] = '\\';
-            p += p[2] ? 3 : 2;
+        if (is_letter(p[1]) && (p[2] == '/' || p[2] == 0)) {
+            drive[0] = (wchar)(p[1] & ~0x20);
+            from = drive;
+            p += 2;
         } else {
-            out[at++] = '\\';
-            p += 1;
+            from = 0;
+            only_root = 1;
         }
-    } else if (base && !(p[1] == ':' && ((p[0] | 0x20) >= 'a' && (p[0] | 0x20) <= 'z'))) {
-        while (*base && at < PATH_UNITS / 2) out[at++] = *base++;
-        if (*base) return -ENAMETOOLONG;
-        if (at && out[at - 1] != '\\') out[at++] = '\\';
+    } else if (is_letter(p[0]) && p[1] == ':') {
+        drive[0] = (wchar)(p[0] & ~0x20);
+        if (is_separator(p[2])) from = drive;
+        else {
+            /* "c:x" is from where drive C is now. */
+            fn_GetFullPathNameW get = (fn_GetFullPathNameW)of_kernel(iat, "GetFullPathNameW");
+            drive[2] = 0;
+            u32 m = get ? get(drive, PATH_UNITS - 16, out + 8, 0) : 0;
+            if (!m || m >= PATH_UNITS - 16) return -ENOENT;
+            from = out + 8;
+        }
+        p += 2;
+    } else if (p[0] == '\\' && p[1] == '\\') {
+        share = 1;                                        /* another computer, spelled as Windows does */
+    } else if (p[0] == '\\') {
+        from = 0;
+        only_root = 1;
     }
-    i32 m = CALL(fn_MultiByteToWideChar, MultiByteToWideChar)(65001, 8, p, -1, out + at, (i32)(PATH_UNITS - at));
-    if (m <= 0) return -EINVAL;
-    at += (u64)m - 1;
-    for (u64 i = 0; i < at; i++) if (out[i] == '/') out[i] = '\\';
-    /* A path that ends with a separator (except a root) loses it. */
-    while (at > 3 && out[at - 1] == '\\') out[--at] = 0;
+
+    i64 len = share ? verbatim(L"\\\\?\\UNC", out) : from ? verbatim(from, out) : current_folder(iat, out);
+    if (len < 0) return len;
+    u64 at = (u64)len;
+    if (share) {
+        /* The server and the share are the root. */
+        for (int part = 0; part < 2; part++) {
+            while (is_separator(*p)) p++;
+            u64 count = 0;
+            while (p[count] && !is_separator(p[count])) count++;
+            if (!count) return -ENOENT;
+            out[at++] = '\\';
+            i64 m = name_units(iat, p, count, out + at, PATH_UNITS - 2 - at);
+            if (m < 0) return m;
+            at += (u64)m;
+            p += count;
+        }
+        out[at] = 0;
+    }
+    u64 root = share ? at : root_length(out);
+    if (only_root) at = root;
+
+    u64 last = 0;                                          /* where the last part of the path begins in `out` */
+    for (;;) {
+        while (is_separator(*p)) p++;
+        if (!*p) break;
+        u64 count = 0;
+        while (p[count] && !is_separator(p[count])) count++;
+        if (count == 1 && p[0] == '.') { p += 1; continue; }
+        if (count == 2 && p[0] == '.' && p[1] == '.') {
+            while (at > root && out[at - 1] != '\\') at--;
+            if (at > root) at--;
+            last = 0;
+            p += 2;
+            continue;
+        }
+        if (at >= PATH_UNITS - 2) return -ENAMETOOLONG;
+        out[at++] = '\\';
+        i64 m = name_units(iat, p, count, out + at, PATH_UNITS - 2 - at);
+        if (m < 0) return m;
+        if (m > 255) return -ENAMETOOLONG;
+        last = at;
+        at += (u64)m;
+        p += count;
+    }
+    if (at == root) out[at++] = '\\';                      /* the root folder itself */
+    out[at] = 0;
+    if (last) {
+        /* A name alone is read as a device more often than the same name in a folder that is written out. */
+        int alone = !base && path[1] != ':';
+        for (u64 i = 0; alone && i < n; i++) alone = !is_separator(path[i]);
+        const wchar *plain = !alone && out[5] == ':' ? out + 4 : out + last;
+        if (is_device(iat, plain, out + last)) return -EACCES;
+    }
     return (i64)at;
 }
 
@@ -273,19 +412,34 @@ static const wchar *dir_base(struct state *st, i64 dirfd, i64 *error) {
     return (const wchar *)(f->dir + DIR_BUFFER);   /* the path is kept after the listing buffer */
 }
 
-/* Windows path -> "/c/x" form, UTF-8, into buf. Returns length without the null or -ERANGE. */
+/* Windows path -> "/c/x" form, UTF-8, into buf. Returns length without the null or -ERANGE. A folder of another computer
+   stays "\\server\share/x", which win_path takes back. */
 static i64 linux_path(void **iat, const wchar *w, char *buf, u64 size) {
     u64 at = 0;
-    if (w[0] && w[1] == ':') {
+    int share = 0;
+    if (w[0] == '\\' && w[1] == '\\' && w[2] == '?' && w[3] == '\\') {
+        w += 4;
+        if (w[0] == 'U' && w[1] == 'N' && w[2] == 'C' && w[3] == '\\') { w += 4; share = 1; }
+    } else if (w[0] == '\\' && w[1] == '\\') {
+        w += 2;
+        share = 1;
+    }
+    if (share) {
+        if (size < 4) return -ERANGE;
+        buf[at++] = '\\';
+        buf[at++] = '\\';
+    } else if (w[0] && w[1] == ':') {
         if (size < 4) return -ERANGE;
         buf[at++] = '/';
         buf[at++] = (char)(w[0] | 0x20);
         w += 2;
     }
+    u64 from = at;
     i32 n = CALL(fn_WideCharToMultiByte, WideCharToMultiByte)(65001, 0, w, -1, buf + at, (i32)(size - at), 0, 0);
     if (n <= 0) return -ERANGE;
     at += (u64)n - 1;
-    for (u64 i = 0; i < at; i++) if (buf[i] == '\\') buf[i] = '/';
+    int parts = 0;
+    for (u64 i = from; i < at; i++) if (buf[i] == '\\' && (!share || ++parts > 1)) buf[i] = '/';
     if (at > 2 && buf[at - 1] == '/') buf[--at] = 0;
     if (at == 2 && buf[0] == '/') { buf[at++] = '/'; buf[at] = 0; }
     return (i64)at;
@@ -397,6 +551,7 @@ static const wchar *unverbatim(const wchar *w) {
 static i64 pack_find(void **iat, struct state *st, const wchar *w) {
     if (!st->pack) return -1;
     wchar cwd[PACK_PATH];
+    if (w[0] == '\\' && w[1] == '\\' && w[2] == '?' && w[3] == '\\' && w[4] == 'U' && w[5] == 'N' && w[6] == 'C') return -1;
     w = unverbatim(w);
     const wchar *at = w, *then = 0;
     if (w[0] == '\\' && w[1] == '\\') return -1;
@@ -848,7 +1003,6 @@ static i64 meta_at(void **iat, struct state *st, i64 dirfd, const char *path, u6
 }
 
 typedef i32 (API *fn_SetFileInformationByHandle)(HANDLE, i32, const void *, u32);
-typedef u32 (API *fn_GetFullPathNameW)(const wchar *, u32, wchar *, wchar **);
 
 /* MoveFileExW doesn't replace a file that somebody holds open, which Linux does. This renames `path_a` over the file
    `path_b` as POSIX does: the name goes to the new file, and who holds the old one open keeps it. It does nothing if one
@@ -860,12 +1014,12 @@ static int rename_over(struct state *st, void **iat) {
     HANDLE kernel = CALL(fn_LoadLibraryA, LoadLibraryA)("kernel32.dll");
     fn_SetFileInformationByHandle set =
         (fn_SetFileInformationByHandle)CALL(fn_GetProcAddress, GetProcAddress)(kernel, "SetFileInformationByHandle");
-    fn_GetFullPathNameW full = (fn_GetFullPathNameW)CALL(fn_GetProcAddress, GetProcAddress)(kernel, "GetFullPathNameW");
-    if (!set || !full) return 0;
+    if (!set) return 0;
     /* FILE_RENAME_INFO: flags, a handle that stays 0, the name's length in bytes, the name. */
     u8 *info = (u8 *)st->renaming;
-    u32 units = full(st->path_b, PATH_UNITS, (wchar *)(info + 20), 0);
-    if (!units || units >= PATH_UNITS) return 0;
+    u32 units = 0;
+    for (; st->path_b[units]; units++) ((wchar *)(info + 20))[units] = st->path_b[units];
+    ((wchar *)(info + 20))[units] = 0;
     *(u32 *)info = 1 | 2;                               /* replace if it exists, with POSIX semantics */
     *(u64 *)(info + 8) = 0;
     *(u32 *)(info + 16) = units * 2;
@@ -1740,6 +1894,19 @@ static i64 file_call(void **iat, struct state *st, i64 nr, struct args *a) {
     return r;
 }
 
+static i64 change_folder(void **iat, struct state *st, const char *path) {
+    i64 len = win_path(iat, path, 0, st->path_a);
+    if (len < 0) return len;
+    wchar *w = st->path_a;
+    /* SetCurrentDirectoryW takes no "\\?\", so it would drop a dot or space at the end of a name and go elsewhere. */
+    for (i64 i = 4; i < len; i++)
+        if ((w[i] == '.' || w[i] == ' ') && (w[i + 1] == '\\' || !w[i + 1])) return -EINVAL;
+    if (w[4] == 'U' && w[5] == 'N' && w[6] == 'C' && w[7] == '\\') { w += 6; w[0] = '\\'; }
+    else if (w[5] == ':') w += 4;
+    if (!CALL(fn_SetCurrentDirectoryW, SetCurrentDirectoryW)(w)) return errno_of(CALL(fn_GetLastError, GetLastError)());
+    return 0;
+}
+
 static i64 call_locked(void **iat, struct state *st, i64 nr, struct args *a) {
     struct fd *f;
     struct meta m;
@@ -1845,10 +2012,7 @@ static i64 call_locked(void **iat, struct state *st, i64 nr, struct args *a) {
         return r < 0 ? r : r + 1;
     }
     case 80:                                            /* chdir */
-        if ((r = win_path(iat, (const char *)A0, 0, st->path_a)) < 0) return r;
-        if (!CALL(fn_SetCurrentDirectoryW, SetCurrentDirectoryW)(st->path_a))
-            return errno_of(CALL(fn_GetLastError, GetLastError)());
-        return 0;
+        return change_folder(iat, st, (const char *)A0);
     case 83: case 258: {                                /* mkdir, mkdirat */
         const wchar *base = nr == 83 ? 0 : dir_base(st, A0, &error);
         if (nr == 258 && error) return error;

@@ -184,6 +184,7 @@ static DWORD WINAPI client(void *u) {
 }
 static int __stdcall mixed(double a, int b, double c, long long d, int e) { return a == 1.5 && b == 7 && c == -2.25 && d == 1LL << 40 && e == 5; }
 
+#include "faults.h"
 #include "fuzz.h"
 static int old_wanted; static unsigned fuzz_count; static uint64_t fuzz_seed;
 /* The pack. `harness pack DIR` writes a pack of the folder DIR\external and, beside it, what a step leaves on the disk:
@@ -703,6 +704,8 @@ static DWORD WINAPI tests(void *unused) {
     for (int i = 0; i < 200 && !futex_word; i++) { long long ten[2] = {0, 10000000}; SYS(202, &futex_word, 0 | 128, 0, ten, 0, 0); }
     CHECK(child_ran == 1, "the child ran on its own stack and woke the parent");
     Sleep(50);
+
+    fault_cases();
 
     // The prestart blob, followed by a stub where Linux's start code would be.
     unsigned char *pre = VirtualAlloc(0, 8192, MEM_COMMIT|MEM_RESERVE, PAGE_EXECUTE_READWRITE);

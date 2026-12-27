@@ -1,0 +1,165 @@
+// Cases for what a program written against Linux relies on and the layer once did otherwise. Each works in a folder of its
+// own and leaves nothing behind: names that only "\\?\" can remove are removed through it.
+
+/* The full name of `name` in the current folder, as Windows takes it exactly. */
+static const wchar_t *exact(const wchar_t *name) {
+    static wchar_t full[4][1200]; static int turn;
+    wchar_t *out = full[turn++ & 3];
+    wcscpy(out, L"\\\\?\\");
+    GetCurrentDirectoryW(1000, out + 4);
+    wcscat(out, L"\\");
+    wcscat(out, name);
+    return out;
+}
+
+static int on_disk(const wchar_t *name) { return GetFileAttributesW(exact(name)) != INVALID_FILE_ATTRIBUTES; }
+
+/* Removes the folder and all in it, by exact names. */
+static void wipe_exact(const wchar_t *folder) {
+    WIN32_FIND_DATAW found;
+    size_t length = wcslen(folder);
+    wchar_t *pattern = malloc((length + 4) * sizeof *pattern);
+    swprintf(pattern, length + 4, L"%ls\\*", folder);
+    HANDLE h = FindFirstFileW(pattern, &found);
+    free(pattern);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (!wcscmp(found.cFileName, L".") || !wcscmp(found.cFileName, L"..")) continue;
+            size_t room = length + wcslen(found.cFileName) + 2;
+            wchar_t *inner = malloc(room * sizeof *inner);
+            swprintf(inner, room, L"%ls\\%ls", folder, found.cFileName);
+            SetFileAttributesW(inner, FILE_ATTRIBUTE_NORMAL);
+            if (found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) wipe_exact(inner);
+            else DeleteFileW(inner);
+            free(inner);
+        } while (FindNextFileW(h, &found));
+        FindClose(h);
+    }
+    RemoveDirectoryW(folder);
+}
+
+static long long open_at(long long dir, const char *name, int flags) { return SYS(257, dir, name, flags, 0644, 0, 0); }
+
+/* Makes the file with this text: the answer of open, or of write if that failed. */
+static long long put_text(const char *name, const char *text) {
+    long long fd = open_at(-100, name, 0x241);
+    if (fd < 0) return fd;
+    long long n = SYS(1, fd, text, strlen(text), 0, 0, 0);
+    SYS(3, fd, 0, 0, 0, 0, 0);
+    return n;
+}
+
+/* The file's text, or "<errno>". */
+static const char *text_of(const char *name) {
+    static char text[4][128]; static int turn;
+    char *out = text[turn++ & 3];
+    long long fd = open_at(-100, name, 0);
+    if (fd < 0) { snprintf(out, 128, "<%lld>", -fd); return out; }
+    long long n = SYS(0, fd, out, 100, 0, 0, 0);
+    SYS(3, fd, 0, 0, 0, 0, 0);
+    if (n < 0) snprintf(out, 128, "<%lld>", -n);
+    else out[n] = 0;
+    return out;
+}
+
+/* Goes into a new folder of the case's own, and out of it again with nothing left. */
+static void enter_case(const char *name) {
+    wchar_t wide[64];
+    MultiByteToWideChar(65001, 0, name, -1, wide, 64);
+    wipe_exact(exact(wide));
+    SYS(83, name, 0755, 0, 0, 0, 0);
+    SYS(80, name, 0, 0, 0, 0, 0);
+}
+
+static void leave_case(const char *name) {
+    wchar_t wide[64];
+    MultiByteToWideChar(65001, 0, name, -1, wide, 64);
+    SYS(80, "..", 0, 0, 0, 0, 0);
+    wipe_exact(exact(wide));
+}
+
+/* A name means the file that has exactly that name, however long the path is. */
+static void names_cases(void) {
+    enter_case("f-names");
+    put_text("one", "first");
+    long long dot = put_text("one.", "second"), space = put_text("one ", "third");
+    CHECK(dot == 6 && space == 5 && !strcmp(text_of("one"), "first") && !strcmp(text_of("one."), "second") && !strcmp(text_of("one "), "third"),
+          "names: \"one\", \"one.\" and \"one \" are three files (%s, %s, %s)", text_of("one"), text_of("one."), text_of("one "));
+    put_text("keep", "data");
+    long long r = SYS(87, "keep.", 0, 0, 0, 0, 0);
+    CHECK(r == -2 && !strcmp(text_of("keep"), "data"), "names: removing \"keep.\", which there is none of, leaves \"keep\" (%lld, %s)", r, text_of("keep"));
+    CHECK(put_text("...", "dots") == 4 && on_disk(L"...") && !strcmp(text_of("..."), "dots"), "names: \"...\" is a file like any");
+
+    char part[101], deep[400];
+    memset(part, 'q', 100); part[100] = 0;
+    SYS(83, part, 0755, 0, 0, 0, 0);
+    snprintf(deep, sizeof deep, "%s/%s", part, part);
+    long long made = SYS(83, deep, 0755, 0, 0, 0, 0);
+    snprintf(deep, sizeof deep, "%s/%s/%s", part, part, part);
+    long long wrote = put_text(deep, "far");
+    char st[144];
+    CHECK(made == 0 && wrote == 3 && !strcmp(text_of(deep), "far") && SYS(4, deep, st, 0, 0, 0, 0) == 0 && *(long long *)(st + 48) == 3,
+          "names: a path of 302 bytes is made, written, read and asked about (%lld, %lld)", made, wrote);
+    char moved[400];
+    snprintf(moved, sizeof moved, "%s/%s/moved", part, part);
+    CHECK(SYS(82, deep, moved, 0, 0, 0, 0) == 0 && SYS(87, moved, 0, 0, 0, 0, 0) == 0, "names: and renamed and removed");
+    snprintf(deep, sizeof deep, "%s/%s", part, part);
+    long long there = SYS(80, deep, 0, 0, 0, 0, 0);
+    CHECK(there < 0 || put_text("near", "x") == 1, "names: chdir to a long path succeeds in that folder or is refused (%lld)", there);
+    if (there == 0) { SYS(87, "near", 0, 0, 0, 0, 0); SYS(80, "../..", 0, 0, 0, 0, 0); }
+
+    SYS(83, "d", 0755, 0, 0, 0, 0); SYS(83, "d/sub", 0755, 0, 0, 0, 0);
+    put_text("d/x", "ex");
+    char cwd[900], full[1000];
+    SYS(79, cwd, sizeof cwd, 0, 0, 0, 0);
+    snprintf(full, sizeof full, "%s/d/x", cwd);
+    CHECK(!strcmp(text_of("d/./x"), "ex") && !strcmp(text_of("d//sub/../x"), "ex") && !strcmp(text_of("d/sub/../../d/x"), "ex") && !strcmp(text_of(full), "ex"),
+          "names: \".\", \"..\", a double slash and \"/c/...\" lead to the file");
+    snprintf(full, sizeof full, "%c:d/x", cwd[1]);
+    char absolute[1000];
+    snprintf(absolute, sizeof absolute, "%c:%s/d/x", cwd[1], cwd + 2);
+    CHECK(!strcmp(text_of(full), "ex") && !strcmp(text_of(absolute), "ex"), "names: a drive's own current folder, and its root (%s, %s)", text_of(full), text_of(absolute));
+    long long dir = open_at(-100, "d", 0x10000);
+    long long up = open_at(dir, "sub/../x", 0);
+    CHECK(up >= 0 && !strcmp(text_of("d/x"), "ex"), "names: \"..\" below a folder's descriptor (%lld)", up);
+    SYS(3, up, 0, 0, 0, 0, 0); SYS(3, dir, 0, 0, 0, 0, 0);
+    r = SYS(80, "d", 0, 0, 0, 0, 0);
+    CHECK(r == 0 && !strcmp(text_of("x"), "ex") && SYS(80, "..", 0, 0, 0, 0, 0) == 0, "names: chdir and back");
+    SYS(83, "dot.", 0755, 0, 0, 0, 0);
+    SYS(83, "dot", 0755, 0, 0, 0, 0);
+    r = SYS(80, "dot.", 0, 0, 0, 0, 0);
+    CHECK(r == -22, "names: chdir into \"dot.\" is refused and not taken for \"dot\" (%lld)", r);
+    if (r == 0) SYS(80, "..", 0, 0, 0, 0, 0);
+
+    long long nul = open_at(-100, "nul", 0x241), in = open_at(-100, "d/nul", 0x241), con = open_at(-100, "con", 0x241);
+    long long com = open_at(-100, "COM1", 0x241);
+    CHECK(nul == -13 && con == -13 && com == -13 && !on_disk(L"nul") && !on_disk(L"con"), "names: a device's name alone is refused (%lld, %lld, %lld)", nul, con, com);
+    CHECK(in == -13 || (in >= 0 && put_text("d/nul", "x") == 1), "names: and in a folder it is what Windows makes of it (%lld)", in);
+    if (in >= 0) SYS(3, in, 0, 0, 0, 0, 0);
+    CHECK(put_text("nul.txt", "x") == 1 || open_at(-100, "nul.txt", 0x241) == -13, "names: \"nul.txt\" is a file or refused, as Windows has it");
+
+    /* The same folder through the share of its drive. */
+    char share[1000];
+    wchar_t wide[1000];
+    snprintf(share, sizeof share, "\\\\localhost\\%c$%s/d", cwd[1], cwd + 2);
+    MultiByteToWideChar(65001, 0, share, -1, wide, 1000);
+    for (wchar_t *p = wide; *p; p++) if (*p == L'/') *p = L'\\';
+    if (GetFileAttributesW(wide) == INVALID_FILE_ATTRIBUTES) printf("skip names: this drive has no share that opens\n");
+    else {
+        char below[1100], here[1000];
+        snprintf(below, sizeof below, "%s/x", share);
+        long long went = SYS(80, share, 0, 0, 0, 0, 0);
+        SYS(79, here, sizeof here, 0, 0, 0, 0);
+        const char *relative = text_of("sub/../x");
+        CHECK(!strcmp(text_of(below), "ex") && (went < 0 || (!strcmp(relative, "ex") && !strncmp(here, "\\\\localhost\\", 12))),
+              "names: a share spelled with backslashes, as a path and as the current folder (%lld, %s, %s)", went, relative, here);
+        snprintf(below, sizeof below, "%s/x", here);
+        CHECK(went < 0 || !strcmp(text_of(below), "ex"), "names: what getcwd says on a share leads back to it");
+        SYS(80, cwd, 0, 0, 0, 0, 0);
+    }
+    leave_case("f-names");
+}
+
+static void fault_cases(void) {
+    names_cases();
+}
