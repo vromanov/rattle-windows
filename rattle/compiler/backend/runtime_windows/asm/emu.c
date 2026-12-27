@@ -684,6 +684,14 @@ static i64 pack_find(void **iat, struct state *st, const wchar *w) {
     return node;
 }
 
+/* A file of the pack is what a program reads, whatever lies on the disk: to remove or rename one would change nothing
+   that it sees, so it is refused. */
+static int packed_file(void **iat, struct state *st, const wchar *w) {
+    i64 node = pack_find(iat, st, w);
+    struct node e;
+    return node >= 0 && pack_entry(st, (u64)node, &e) && !e.kind;
+}
+
 /* Maps the pack that the environment names, if it does. */
 static void pack_load(void **iat, struct state *st) {
     HANDLE kernel = CALL(fn_LoadLibraryA, LoadLibraryA)("kernel32.dll");
@@ -2205,6 +2213,7 @@ static i64 call_locked(void **iat, struct state *st, i64 nr, struct args *a) {
         if (nr == 263 && error) return error;
         if ((r = win_path(iat, (const char *)(nr == 263 ? A1 : A0), base, st->path_a)) < 0) return r;
         int dir = nr == 84 || (nr == 263 && (A2 & AT_REMOVEDIR));
+        if (!dir && packed_file(iat, st, st->path_a)) return -EROFS;
         i32 ok = dir ? CALL(fn_RemoveDirectoryW, RemoveDirectoryW)(st->path_a)
                      : CALL(fn_DeleteFileW, DeleteFileW)(st->path_a);
         if (!ok) {
@@ -2227,6 +2236,7 @@ static i64 call_locked(void **iat, struct state *st, i64 nr, struct args *a) {
         if (nr != 82 && error) return error;
         if ((r = win_path(iat, from, base_from, st->path_a)) < 0) return r;
         if ((r = win_path(iat, to, base_to, st->path_b)) < 0) return r;
+        if (packed_file(iat, st, st->path_a) || packed_file(iat, st, st->path_b)) return -EROFS;
         u32 replace = (nr == 316 && (A4 & 1)) ? 0 : 1;   /* RENAME_NOREPLACE */
         if (replace && (r = same_kind(iat, st)) < 0) return r;
         if (!CALL(fn_MoveFileExW, MoveFileExW)(st->path_a, st->path_b, replace | 2)) {
