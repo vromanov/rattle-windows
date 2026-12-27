@@ -1469,16 +1469,39 @@ static i64 do_getsockopt(struct state *st, struct fd *f, u32 level, u32 option, 
 
 struct wsapoll { HANDLE socket; u16 events, revents; };
 
+typedef i32 (API *fn_PeekNamedPipe)(HANDLE, void *, u32, u32 *, u32 *, u32 *);
+typedef i32 (API *fn_QueryPerformance)(i64 *);
+
+/* Milliseconds since some time in the past. */
+static i64 now_millis(void **iat) {
+    i64 count = 0, each = 1;
+    ((fn_QueryPerformance)of_kernel(iat, "QueryPerformanceCounter"))(&count);
+    ((fn_QueryPerformance)of_kernel(iat, "QueryPerformanceFrequency"))(&each);
+    return count / each * 1000 + count % each * 1000 / each;
+}
+
+/* What poll says of the end that reads of a pipe: there are bytes, or the writer is gone. Another character device
+   answers as a file does, and so does the end that writes: it is always said to take more. */
+static u32 pipe_ready(void **iat, HANDLE pipe, u32 want) {
+    u32 there = 0;
+    fn_PeekNamedPipe peek = (fn_PeekNamedPipe)of_kernel(iat, "PeekNamedPipe");
+    if (peek(pipe, 0, 0, 0, &there, 0)) return there ? want & 1 : 0;
+    return CALL(fn_GetLastError, GetLastError)() == 109 ? 0x10 : want & 5;      /* 109: POLLHUP */
+}
+
 static i64 do_poll(void **iat, struct state *st, u8 *entries, u64 count, i64 timeout) {
     timeout = (i32)timeout;
     if (count > POLL_MOST) return -EINVAL;
+    /* For Windows' poll of the sockets, and beside it the pipes to look into: Windows has no wait for both. */
     struct wsapoll few[16], *w = few;
+    HANDLE few_pipes[16], *pipes = few_pipes;
     if (count > 16) {
-        w = CALL(fn_VirtualAlloc, VirtualAlloc)(0, count * sizeof(struct wsapoll), 0x3000, 4);
+        w = CALL(fn_VirtualAlloc, VirtualAlloc)(0, count * (sizeof(struct wsapoll) + sizeof(HANDLE)), 0x3000, 4);
         if (!w) return -ENOMEM;
+        pipes = (HANDLE *)(w + count);
     }
-    i64 ready = 0;
-    u32 sockets = 0;
+    i64 files = 0;                                      /* what is ready whatever happens */
+    u32 sockets = 0, looked = 0;
     CALL(fn_SRWLock, AcquireSRWLockShared)(&st->lock);
     for (u64 i = 0; i < count; i++) {
         u8 *e = entries + 8 * i;
@@ -1487,35 +1510,55 @@ static i64 do_poll(void **iat, struct state *st, u8 *entries, u64 count, i64 tim
         struct fd *f = fd < 0 ? 0 : fd_of(st, fd);
         w[i].socket = (HANDLE)(i64)-1;
         w[i].events = w[i].revents = 0;
+        pipes[i] = 0;
         if (f && f->kind == K_SOCKET) {
             w[i].socket = f->handle;
             w[i].events = (u16)((want & 1 ? 0x100 : 0) | (want & 4 ? 0x10 : 0));
             sockets++;
+        } else if (f && f->kind == K_PIPE && !(f->flags & O_ACCMODE) && !f->device) {
+            pipes[i] = f->handle;
+            looked++;
         } else if (fd >= 0) {
             now = f ? want & 5 : 0x20;                  /* a file is always ready */
-            if (now) ready++;
+            if (now) files++;
         }
         wr16(e + 6, now);
     }
     CALL(fn_SRWLock, ReleaseSRWLockShared)(&st->lock);
-    if (ready) timeout = 0;
-    i64 r = 0;
-    if (sockets) {
-        i32 n = NET(fn_WSAPoll, WSAPoll)(w, (u32)count, (i32)timeout);
-        if (n < 0) r = net_failed(st);
-        for (u64 i = 0; n > 0 && i < count; i++) {
-            u32 got = w[i].revents, now = 0;
-            if (w[i].socket == (HANDLE)(i64)-1 || !got) continue;
-            if (got & 0x300) now |= 1;
-            if (got & 0x10) now |= 4;
-            if (got & 1) now |= 8;
-            if (got & 2) now |= 0x10 | (w[i].events & 0x100 ? 1 : 0);   /* Linux says readable too at the end */
-            if (got & 4) now |= 0x20;
+    /* Without pipes, one wait as long as asked. With them, short ones, and another look after each. The look is taken
+       without the lock: it waits for a read of the same end that another thread has begun. */
+    i64 r = 0, ready, from = looked && timeout > 0 ? now_millis(iat) : 0;
+    for (u32 slice = 1;; slice = slice < 16 ? slice * 2 : slice) {
+        ready = files;
+        for (u64 i = 0; looked && i < count; i++) {
+            if (!pipes[i]) continue;
+            u32 now = pipe_ready(iat, pipes[i], entries[8 * i + 4] | entries[8 * i + 5] << 8);
             wr16(entries + 8 * i + 6, now);
             if (now) ready++;
         }
-    } else if (!ready && timeout) {
-        CALL(fn_Sleep, Sleep)(timeout < 0 ? 0xffffffffu : (u32)timeout);
+        i64 left = ready ? 0 : timeout;
+        if (looked && left) {
+            i64 passed = timeout > 0 ? now_millis(iat) - from : 0;
+            left = timeout < 0 || timeout - passed > slice ? slice : timeout - passed > 0 ? timeout - passed : 0;
+        }
+        if (sockets) {
+            i32 n = NET(fn_WSAPoll, WSAPoll)(w, (u32)count, (i32)left);
+            if (n < 0) { r = net_failed(st); break; }
+            for (u64 i = 0; n > 0 && i < count; i++) {
+                u32 got = w[i].revents, now = 0;
+                if (w[i].socket == (HANDLE)(i64)-1 || !got) continue;
+                if (got & 0x300) now |= 1;
+                if (got & 0x10) now |= 4;
+                if (got & 1) now |= 8;
+                if (got & 2) now |= 0x10 | (w[i].events & 0x100 ? 1 : 0);   /* Linux says readable too at the end */
+                if (got & 4) now |= 0x20;
+                wr16(entries + 8 * i + 6, now);
+                if (now) ready++;
+            }
+        } else if (left) {
+            CALL(fn_Sleep, Sleep)(left < 0 ? 0xffffffffu : (u32)left);
+        }
+        if (ready || !looked || !left) break;
     }
     if (w != few) CALL(fn_VirtualFree, VirtualFree)(w, 0, 0x8000);
     return r < 0 ? r : ready;
