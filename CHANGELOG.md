@@ -13,6 +13,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - `rattle.exe` and `antt.dll` are built on Windows. They import only DLLs that Windows 11 brings.
 - `FILE.exe.map`: where each function of a program that calls DLLs lies.
 - A pack: the checker reads a toolchain's files from one mapped file.
+- With `RATTLE_FOUND` naming a file, `antt.dll` keeps the proofs that its searches found and starts from them the
+  next time. The kernel checks each of them again, and a file that is damaged costs only the searches.
+- With `RATTLE_SEARCH_LIMIT` set too, the search for a goal ends at a multiple of the steps that it took before, and
+  the file is only read. Coil doesn't set it.
 - With `RATTLE_TIMES` set, `antt.dll` says what the check of each declaration took, in time and in steps.
 
 ### Changed

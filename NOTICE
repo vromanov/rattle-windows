@@ -28,6 +28,7 @@ Changes in this fork of github.com/qubitpage/rattle-windows, commit 31a6c67d5a6d
   proofs, on Windows. Its new files lie in rattle/bootstrap/image/windows, docs/decisions and .github, beside the
   files at the root that describe it. Each file of upstream that it changed says so at its top; antt/Cargo.lock,
   which it changed too, cannot. It is not a product of, or endorsed by, Anthropic or Qubitpage.
-  Beyond the build, it changes which tactic the compiler tries first on a proof goal, lets antt.dll report what each
-  check took, and cures faults of the layer for Linux's system calls in rattle/compiler/backend/runtime_windows.
+  Beyond the build, it changes which tactic the compiler tries first on a proof goal, lets antt.dll keep the proofs
+  that it found and report what each check took, and cures faults of the layer for Linux's system
+  calls in rattle/compiler/backend/runtime_windows.
   README.md is ours; the port's is README-QUBITPAGE.md.

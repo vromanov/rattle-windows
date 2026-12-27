@@ -16,12 +16,12 @@ compiler, `rattle.exe`, and the checker, `antt.dll`:
 > coil dll . out
 ...
 Cargo builds antt.dll, which takes a while: FOLDER/out/dll.log
-FOLDER/out/antt.dll: SHA-256 570e04326059cdb3b4ec92ae05908ee9f736d040a105dd05953c4502ab33787a
+FOLDER/out/antt.dll: SHA-256 44c57b4d4168ea47f265df10d71f6206c4ebb376a2cad92f2e7e4bc87b8ca077
 > coil rattle . out
 ...
 the layer: 188 of its cases pass, none fails. fuzz 1: 15145 names (3426 opened), 20000 calls, 0 changes outside the folder
 ...
-FOLDER/out/rattle.exe: SHA-256 3e78ca92d66f33147846dc9dd3831473c2b8e660369656c7832eb8925a2455dc
+FOLDER/out/rattle.exe: SHA-256 afb6137b9be406cbffacccc3ebc4ae5cfbc055e1fbb3cdec6043822a02c40b58
 ```
 
 `coil` is [Coil](https://github.com/vromanov/rattle-coil), the tool that proves and builds Rattle on Windows. A
@@ -91,7 +91,8 @@ coil lay tests/toolchain.txt PATH-OF-THIS-CHECKOUT PATH-OF-out
 coil prepare FOLDER-THAT-lay-NAMED
 ```
 
-`prepare` proves the standard library once, with about 14 GB of memory, in about 9 minutes. Then `coil build`,
+`prepare` proves the standard library once, in about 4 minutes. It asks for 12 GB of free memory, and takes up to
+23 GB when they are free. Then `coil build`,
 `coil exe` and the other commands work with these programs: see Coil's
 [commands](https://github.com/vromanov/rattle-coil/blob/main/docs/commands.md).
 
@@ -114,7 +115,8 @@ The DLL itself runs a twin of this reader written in Rust, which no proof covers
 The rest:
 
 - **The rules of the checker are upstream's.** No file of AnTT's kernel or of its terms is changed. The changes to
-  AnTT are in how it reads files and how it calls the system.
+  AnTT are in how it reads files, in how it calls the system and in which proofs it tries first: it can start from
+  the ones that an earlier check found. The kernel checks each of them again, as it checks one that a search found.
 - **The compiler's changes are not proved.** Upstream proves its compiler on Linux. Those proofs were not run on the
   sources of this fork.
 - **The C layer** that answers Linux's system calls on Windows is tested, not proved: `coil rattle` runs its cases
