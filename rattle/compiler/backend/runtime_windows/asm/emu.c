@@ -2310,6 +2310,8 @@ static i64 call_locked(void **iat, struct state *st, i64 nr, struct args *a) {
                 set_blocking(st, f->handle, (A2 & O_NONBLOCK) != 0);
                 f->flags = (f->flags & ~(u32)O_NONBLOCK) | (u32)(A2 & O_NONBLOCK);
             }
+            /* A file's handle appends or doesn't from the open on: to say yes and overwrite would lose data. */
+            if (f->kind == K_FILE && ((u32)A2 ^ f->flags) & O_APPEND) return -EINVAL;
             return 0;
         case 3: return f->flags;                        /* F_GETFL */
         case 0: case 1030: {                            /* F_DUPFD, F_DUPFD_CLOEXEC */
