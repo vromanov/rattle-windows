@@ -407,6 +407,19 @@ static void errno_cases(void) {
     leave_case("f-errno");
 }
 
+/* Names that Linux has and Windows doesn't, which std uses: the program's own link and the folder for temporary files. */
+static void linux_name_cases(void) {
+    enter_case("f-linux");
+    char self[600] = {0}, st[144], cut[8] = {0};
+    long long n = SYS(89, "/proc/self/exe", self, sizeof self - 1, 0, 0, 0), m = SYS(267, -100, "/proc/self/exe", cut, 4, 0, 0);
+    CHECK(n > 12 && self[0] == '/' && !strcmp(self + n - 11, "harness.exe") && SYS(4, self, st, 0, 0, 0, 0) == 0 && m == 4 && !memcmp(cut, self, 4),
+          "linux: /proc/self/exe is this program (%lld, %s)", n, self);
+    put_text("plain", "x");
+    CHECK(SYS(89, "plain", self, 100, 0, 0, 0) == -22, "linux: another file is no link");
+
+    leave_case("f-linux");
+}
+
 static void fault_cases(void) {
     names_cases();
     append_cases();
@@ -414,4 +427,5 @@ static void fault_cases(void) {
     nul_cases();
     mode_cases();
     errno_cases();
+    linux_name_cases();
 }

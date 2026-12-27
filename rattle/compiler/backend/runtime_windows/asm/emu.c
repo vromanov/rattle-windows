@@ -1978,6 +1978,22 @@ static i64 file_call(void **iat, struct state *st, i64 nr, struct args *a) {
     return r;
 }
 
+typedef u32 (API *fn_GetModuleFileNameW)(HANDLE, wchar *, u32);
+
+/* What /proc/self/exe links to, which std's current_exe reads. As readlink does, it cuts what the buffer has no room for. */
+static i64 program_path(void **iat, struct state *st, char *buf, u64 size) {
+    fn_GetModuleFileNameW get = (fn_GetModuleFileNameW)of_kernel(iat, "GetModuleFileNameW");
+    u32 n = get ? get(0, st->path_a, PATH_UNITS) : 0;
+    if (!n || n >= PATH_UNITS) return -ENOENT;
+    if ((i32)size <= 0) return -EINVAL;
+    char *text = (char *)st->path_b;
+    i64 length = linux_path(iat, st->path_a, text, sizeof st->path_b);
+    if (length < 0) return length;
+    if ((u64)length > size) length = (i64)size;
+    for (i64 i = 0; i < length; i++) buf[i] = text[i];
+    return length;
+}
+
 static i64 change_folder(void **iat, struct state *st, const char *path) {
     i64 len = win_path(iat, path, 0, st->path_a);
     if (len < 0) return len;
@@ -2177,8 +2193,11 @@ static i64 call_locked(void **iat, struct state *st, i64 nr, struct args *a) {
         if ((mode & 2) && (attributes & FILE_ATTRIBUTE_READONLY) && !(attributes & FILE_ATTRIBUTE_DIRECTORY)) return -EACCES;
         return 0;
     }
-    case 89: case 267:                                  /* readlink, readlinkat: no links here */
-        return -EINVAL;
+    case 89: case 267: {                                /* readlink, readlinkat: no links but one */
+        const char *name = (const char *)(nr == 89 ? A0 : A1);
+        if (!name || !same_text(name, "/proc/self/exe")) return -EINVAL;
+        return program_path(iat, st, (char *)(nr == 89 ? A1 : A2), (u64)(nr == 89 ? A2 : A3));
+    }
     case 32: case 33: case 292: {                       /* dup, dup2, dup3 */
         if (!(f = fd_of(st, A0))) return -EBADF;
         if (f->kind == K_MEMORY) return -EINVAL;
