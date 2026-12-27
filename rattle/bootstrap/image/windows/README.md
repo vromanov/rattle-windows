@@ -10,7 +10,7 @@ write `antt.shims`, the list of wrappers that the compiler asks for. Then Cargo 
 Besides what gathers the wrappers, the DLL has of its own:
 
 - the part of the `libc` crate that AnTT uses, made of Windows calls, with its tests (`winlibc`);
-- the format of a pack and a reader of it, written in Rattle and proved, with the step counter it uses (`pack` and
+- the format of a pack and a reader of it, written in Rattle with proofs, and the step counter it uses (`pack` and
   `steps`);
 - a stand-in for the allocator that AnTT's command line asks for: the heap of Windows (`mimalloc`);
 - manifests that make crates of AnTT's facade and of this folder.

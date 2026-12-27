@@ -9,7 +9,8 @@ it has to do. A change that the upstream port needs as much as this fork belongs
 
 ## Build and check
 
-Build both programs as [README.md](README.md#build) says, and run the tests of [its Test section](README.md#test).
+Build both programs as [the README](README.md#get-started) says, and run
+[its tests](README.md#build-from-source-and-test).
 
 ## Rules
 

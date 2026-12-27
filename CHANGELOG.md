@@ -9,8 +9,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Added
 
 - `antt.dll`: the checker of proofs as a Windows DLL, so that proofs are checked on Windows.
-- `rattle.exe` and `antt.dll` are built on Windows, the same bytes from any folder. They need no DLL that a clean
-  Windows 11 may lack.
+- `rattle.exe` and `antt.dll` are built on Windows. They import only DLLs that Windows 11 brings.
 - `FILE.exe.map`: where each function of a program that calls DLLs lies.
 - A pack: the checker reads a toolchain's files from one mapped file.
 
