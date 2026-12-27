@@ -21,7 +21,7 @@ FOLDER/out/antt.dll: SHA-256 570e04326059cdb3b4ec92ae05908ee9f736d040a105dd05953
 ...
 the layer: 188 of its cases pass, none fails. fuzz 1: 15145 names (3426 opened), 20000 calls, 0 changes outside the folder
 ...
-FOLDER/out/rattle.exe: SHA-256 e5c40c033b0e5deae98454d427da817195f4c944db3fb0c2bd4abf4fdce0ad97
+FOLDER/out/rattle.exe: SHA-256 3e78ca92d66f33147846dc9dd3831473c2b8e660369656c7832eb8925a2455dc
 ```
 
 `coil` is [Coil](https://github.com/vromanov/rattle-coil), the tool that proves and builds Rattle on Windows. A
