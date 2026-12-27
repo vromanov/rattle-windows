@@ -310,9 +310,67 @@ static void nul_cases(void) {
     CHECK(code == 0, "nul: standard input from NUL (%lld)", code);
 }
 
+static void mark(const char *name, DWORD attributes) {
+    wchar_t wide[64];
+    MultiByteToWideChar(65001, 0, name, -1, wide, 64);
+    SetFileAttributesW(exact(wide), attributes);
+}
+
+static DWORD marks(const char *name) {
+    wchar_t wide[64];
+    MultiByteToWideChar(65001, 0, name, -1, wide, 64);
+    return GetFileAttributesW(exact(wide));
+}
+
+/* A file's mode doesn't stop Linux from removing or replacing its name, and Linux has no hidden files. */
+static void mode_cases(void) {
+    enter_case("f-modes");
+    put_text("ro", "kept");
+    CHECK(SYS(90, "ro", 0444, 0, 0, 0, 0) == 0 && (marks("ro") & FILE_ATTRIBUTE_READONLY), "modes: chmod 0444 makes a file read-only");
+    CHECK(open_at(-100, "ro", 0x1) == -13 && open_at(-100, "ro", 0x241) == -13 && !strcmp(text_of("ro"), "kept"),
+          "modes: which isn't opened for writing or cut");
+    long long r = SYS(87, "ro", 0, 0, 0, 0, 0);
+    CHECK(r == 0 && !strcmp(text_of("ro"), "<2>"), "modes: and is removed (%lld)", r);
+    put_text("over", "old");
+    put_text("new", "new");
+    mark("over", FILE_ATTRIBUTE_READONLY);
+    r = SYS(82, "new", "over", 0, 0, 0, 0);
+    CHECK(r == 0 && !strcmp(text_of("over"), "new"), "modes: a rename replaces a read-only file (%lld)", r);
+    SYS(83, "folder", 0755, 0, 0, 0, 0);
+    mark("folder", FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_READONLY);
+    r = SYS(84, "folder", 0, 0, 0, 0, 0);
+    CHECK(r == 0, "modes: a read-only folder is removed (%lld)", r);
+    SYS(83, "full", 0755, 0, 0, 0, 0);
+    put_text("full/x", "x");
+    mark("full", FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_READONLY);
+    r = SYS(84, "full", 0, 0, 0, 0, 0);
+    CHECK(r == -39 && !strcmp(text_of("full/x"), "x"), "modes: unless it isn't empty (%lld)", r);
+
+    put_text("hidden", "old text");
+    mark("hidden", FILE_ATTRIBUTE_HIDDEN);
+    long long n = put_text("hidden", "new");
+    CHECK(n == 3 && !strcmp(text_of("hidden"), "new") && (marks("hidden") & FILE_ATTRIBUTE_HIDDEN),
+          "modes: a hidden file is created over, and stays hidden (%lld, %s)", n, text_of("hidden"));
+    long long fd = open_at(-100, "hidden", 0x201);
+    CHECK(fd >= 0 && !strcmp(text_of("hidden"), ""), "modes: and cut by O_TRUNC alone (%lld)", fd);
+    SYS(3, fd, 0, 0, 0, 0, 0);
+    put_text("system", "old");
+    mark("system", FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_HIDDEN);
+    CHECK(put_text("system", "s") == 1, "modes: so is a system file");
+    fd = open_at(-100, "system", 0x200);
+    char st[144];
+    CHECK(fd >= 0 && SYS(5, fd, st, 0, 0, 0, 0) == 0 && *(long long *)(st + 48) == 0, "modes: O_TRUNC cuts a file that is opened for reading, as Linux does (%lld)", fd);
+    SYS(3, fd, 0, 0, 0, 0, 0);
+    fd = open_at(-100, "fresh", 0x241);
+    CHECK(fd >= 0 && SYS(1, fd, "f", 1, 0, 0, 0) == 1, "modes: O_TRUNC makes a file that isn't there");
+    SYS(3, fd, 0, 0, 0, 0, 0);
+    leave_case("f-modes");
+}
+
 static void fault_cases(void) {
     names_cases();
     append_cases();
     start_cases();
     nul_cases();
+    mode_cases();
 }

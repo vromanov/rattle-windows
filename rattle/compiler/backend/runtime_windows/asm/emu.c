@@ -494,12 +494,12 @@ static int is_link_at(void **iat, const wchar *path) {
 
 typedef HANDLE (API *fn_ReOpenFile)(HANDLE, u32, u32, u32);
 
-/* Makes the open file `length` bytes long, and leaves its position. A handle that only appends may not, so for one
-   another handle of the same file is asked for. */
-static i64 set_length(void **iat, HANDLE h, i64 length, int appends) {
+/* Makes the open file `length` bytes long, and leaves its position. `reopens`: the handle only appends or reads, so it
+   may not, and another handle of the same file is asked for. */
+static i64 set_length(void **iat, HANDLE h, i64 length, int reopens) {
     i64 saved = 0;
     CALL(fn_SetFilePointerEx, SetFilePointerEx)(h, 0, &saved, 1);
-    fn_ReOpenFile reopen = appends ? (fn_ReOpenFile)of_kernel(iat, "ReOpenFile") : 0;
+    fn_ReOpenFile reopen = reopens ? (fn_ReOpenFile)of_kernel(iat, "ReOpenFile") : 0;
     HANDLE writes = reopen ? reopen(h, GENERIC_WRITE, FILE_SHARE_ALL, 0) : h;
     if (writes == INVALID_HANDLE) return errno_of(CALL(fn_GetLastError, GetLastError)());
     i32 ok = CALL(fn_SetFilePointerEx, SetFilePointerEx)(writes, length, 0, 0) && CALL(fn_SetEndOfFile, SetEndOfFile)(writes);
@@ -660,7 +660,7 @@ static i64 open_path(void **iat, const wchar *w, u64 flags, HANDLE *out, int *ou
     }
     if ((flags & O_DIRECTORY) && exists && !is_dir) return -ENOTDIR;
     if ((flags & O_DIRECTORY) && !exists) return -ENOENT;
-    if (is_dir && (flags & O_ACCMODE) != 0 && !(flags & O_PATH)) return -EISDIR;
+    if (is_dir && (flags & (O_ACCMODE | O_TRUNC)) != 0 && !(flags & O_PATH)) return -EISDIR;
 
     u32 access = 0;
     if (flags & O_PATH) access = FILE_READ_ATTRIBUTES;
@@ -671,14 +671,11 @@ static i64 open_path(void **iat, const wchar *w, u64 flags, HANDLE *out, int *ou
     if (appends) access = APPEND_ONLY | ((flags & O_ACCMODE) == O_RDWR ? GENERIC_READ : 0);
     if (is_dir) access = GENERIC_READ;
 
+    /* O_TRUNC cuts the file once it is open. CREATE_ALWAYS and TRUNCATE_EXISTING would refuse a hidden file, which Linux
+       has no such thing as, and a handle that only appends. */
     u32 disposition = 3;                                  /* OPEN_EXISTING */
     if ((flags & O_CREAT) && (flags & O_EXCL)) disposition = 1;   /* CREATE_NEW */
-    else if ((flags & O_CREAT) && (flags & O_TRUNC)) disposition = 2;   /* CREATE_ALWAYS */
     else if (flags & O_CREAT) disposition = 4;           /* OPEN_ALWAYS */
-    else if (flags & O_TRUNC) disposition = 5;           /* TRUNCATE_EXISTING */
-
-    /* CREATE_ALWAYS and TRUNCATE_EXISTING need the right to write anywhere: an appending file is cut once it is open. */
-    if (appends && (flags & O_TRUNC)) disposition = disposition == 2 ? 4 : disposition == 5 ? 3 : disposition;
 
     /* With O_NOFOLLOW the link itself is opened, and then refused, so that nothing can put a link there in between. */
     u32 how = flags & O_NOFOLLOW ? FILE_FLAG_OPEN_REPARSE_POINT : 0;
@@ -687,6 +684,8 @@ static i64 open_path(void **iat, const wchar *w, u64 flags, HANDLE *out, int *ou
     HANDLE h = CALL(fn_CreateFileW, CreateFileW)(w, access, FILE_SHARE_ALL, 0, disposition,
                                                  FILE_FLAG_BACKUP_SEMANTICS | 0x80 | how, 0);
     if (h == INVALID_HANDLE) return errno_of(CALL(fn_GetLastError, GetLastError)());
+    /* OPEN_ALWAYS says whether the file was there: only then is there something to cut. */
+    int was_there = disposition == 3 || (disposition == 4 && CALL(fn_GetLastError, GetLastError)() == 183);
     if (how && is_link(iat, h)) { CALL(fn_CloseHandle, CloseHandle)(h); return -ELOOP; }
     if (plain) {
         u8 standard[24];                                  /* FILE_STANDARD_INFO: its byte 21 says "a folder" */
@@ -699,8 +698,8 @@ static i64 open_path(void **iat, const wchar *w, u64 flags, HANDLE *out, int *ou
     }
     /* In any folder, names such as CON and COM1 are devices, and reading one could wait forever. */
     if (!is_dir && CALL(fn_GetFileType, GetFileType)(h) == 2) { CALL(fn_CloseHandle, CloseHandle)(h); return -EACCES; }
-    if (appends && (flags & O_TRUNC) && !is_dir) {
-        i64 r = set_length(iat, h, 0, 1);
+    if ((flags & O_TRUNC) && was_there && !is_dir && !(flags & O_PATH)) {
+        i64 r = set_length(iat, h, 0, appends || !(flags & O_ACCMODE));
         if (r < 0) { CALL(fn_CloseHandle, CloseHandle)(h); return r; }
     }
     *out = h;
@@ -1038,6 +1037,20 @@ static i64 meta_at(void **iat, struct state *st, i64 dirfd, const char *path, u6
 
 typedef i32 (API *fn_SetFileInformationByHandle)(HANDLE, i32, const void *, u32);
 
+/* Removes a read-only file or folder, which DeleteFileW and RemoveDirectoryW don't. Linux asks only the folder for leave
+   to remove a name, never the file, and std's programs make files read-only and remove them. Returns 0 or an errno. */
+static i64 delete_read_only(void **iat, const wchar *path) {
+    fn_SetFileInformationByHandle set = (fn_SetFileInformationByHandle)of_kernel(iat, "SetFileInformationByHandle");
+    u32 how = 1 | 2 | 0x10;         /* delete, with POSIX semantics, though it is read-only */
+    if (!set) return -EACCES;
+    HANDLE h = CALL(fn_CreateFileW, CreateFileW)(path, 0x00010000 /* DELETE */, FILE_SHARE_ALL, 0, 3,
+                                                 FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, 0);
+    if (h == INVALID_HANDLE) return errno_of(CALL(fn_GetLastError, GetLastError)());
+    i64 r = set(h, 21 /* FileDispositionInfoEx */, &how, sizeof how) ? 0 : errno_of(CALL(fn_GetLastError, GetLastError)());
+    CALL(fn_CloseHandle, CloseHandle)(h);
+    return r;
+}
+
 /* MoveFileExW doesn't replace a file that somebody holds open, which Linux does. This renames `path_a` over the file
    `path_b` as POSIX does: the name goes to the new file, and who holds the old one open keeps it. It does nothing if one
    of them holds it against deleting, or if either name is a folder. Returns whether it renamed. */
@@ -1055,6 +1068,7 @@ static int rename_over(struct state *st, void **iat) {
     for (; st->path_b[units]; units++) ((wchar *)(info + 20))[units] = st->path_b[units];
     ((wchar *)(info + 20))[units] = 0;
     *(u32 *)info = 1 | 2;                               /* replace if it exists, with POSIX semantics */
+    if (to & 1) *(u32 *)info |= 0x40;                   /* though it is read-only, as Linux' rename does */
     *(u64 *)(info + 8) = 0;
     *(u32 *)(info + 16) = units * 2;
     HANDLE h = CALL(fn_CreateFileW, CreateFileW)(st->path_a, 0x00010000 /* DELETE */, FILE_SHARE_ALL, 0, 3,
@@ -2067,7 +2081,10 @@ static i64 call_locked(void **iat, struct state *st, i64 nr, struct args *a) {
             u32 e = CALL(fn_GetLastError, GetLastError)();
             /* A link to a folder goes as a folder does, and what it leads to stays. */
             if (!dir && e == 5 && is_link_at(iat, st->path_a) && CALL(fn_RemoveDirectoryW, RemoveDirectoryW)(st->path_a)) return 0;
-            return (!dir && e == 5 && (CALL(fn_GetFileAttributesW, GetFileAttributesW)(st->path_a) & 0x10)) ? -EISDIR : errno_of(e);
+            u32 attributes = e == 5 ? CALL(fn_GetFileAttributesW, GetFileAttributesW)(st->path_a) : 0xffffffffu;
+            if (attributes == 0xffffffffu) return errno_of(e);
+            if (!dir && (attributes & FILE_ATTRIBUTE_DIRECTORY)) return -EISDIR;
+            return attributes & 1 /* read-only */ ? delete_read_only(iat, st->path_a) : errno_of(e);
         }
         return 0;
     }
