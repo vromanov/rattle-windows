@@ -82,6 +82,7 @@ impl Elaborating {
             allow_holes: opts.allow_holes,
             stored: opts.stored.clone(),
             given: None,
+            search_limit: None,
             fault,
             caught: Default::default(),
             block_uses: opts.for_a_report.then(Default::default),

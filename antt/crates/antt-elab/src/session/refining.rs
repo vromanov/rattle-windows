@@ -905,6 +905,9 @@ impl Elaborating {
             .then(|| self.a_proof_that_may_be_stored(tk, group))
             .flatten();
         self.given = proof.clone().and_then(|name| self.stored_body(name));
+        let limit = proof.as_ref().and_then(|name| self.stored.as_ref()?.limit(name));
+        // (with a stored body there is no search for a limit to end)
+        self.search_limit = limit.filter(|_| self.given.is_none());
         let faults = self.caught.borrow().len();
         let mut was_given = false;
         let mut ran = match judges {
@@ -924,9 +927,13 @@ impl Elaborating {
             was_given = is_taken;
             if !is_taken {
                 let in_vain = ran.figs.steps;
+                self.search_limit = limit;
                 ran = self.run(tk, group, ask, self.allow_holes);
                 ran.figs.steps.and_those_of(in_vain);
             }
+        }
+        if let (Some(limit), Some(name)) = (self.search_limit.take(), &proof) {
+            self.say_the_limit(name, limit, &mut ran);
         }
         #[cfg(antt_second_reading)]
         self.read_without_flips(tk, (group, ask), &mut ran, alone);
@@ -953,6 +960,19 @@ impl Elaborating {
         let is_one = matches!(group.kind, ScopedKind::Function { .. });
         (is_sealed && is_one && store.takes(self.kernel_prefix.trim_end_matches('.')))
             .then(|| self.cx().kernel_name(&group_name(tk, &members_of(group)[0])).into())
+    }
+
+    /// Says in the refusal of `name` that the limit of the store ended its search, if it did, and tells the store.
+    fn say_the_limit(&self, name: &str, limit: u64, ran: &mut Ran) {
+        let is_lower = limit < self.globals.limits().max_steps;
+        let Err(refusal) = &mut ran.told.result else {
+            return;
+        };
+        if let (true, Some(store)) = (is_lower && refusal.limit == Some(Limit::Steps), &self.stored) {
+            let said = format!("\nThe search stopped at its limit of {limit} steps.");
+            refusal.message.append(said);
+            store.stopped(name, limit);
+        }
     }
 
     /// The stored body of `name`, read back against the items that are loaded now. A name that is gone, or bytes that
@@ -1320,7 +1340,9 @@ impl Elaborating {
             },
             advice: !(group.sealing.no_help || self.no_advice),
             probe: (self.judging_a_probe).map(|(at, notes)| (lower::place(at), notes)),
-            steps: limits.max_steps.min(self.in_a_trial.unwrap_or(u64::MAX)),
+            steps: (limits.max_steps)
+                .min(self.in_a_trial.unwrap_or(u64::MAX))
+                .min(self.search_limit.unwrap_or(u64::MAX)),
             bytes: limits.max_bytes,
             floor: limits.stack.floor(),
         };

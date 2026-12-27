@@ -15,6 +15,8 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 const VARIABLE: &str = "RATTLE_FOUND";
+/// `K,FLOOR`: see `Stored::limit`.
+const LIMIT_VARIABLE: &str = "RATTLE_SEARCH_LIMIT";
 const HEAD: &[u8] = b"rattle found proofs 1\n";
 /// The part of a module's name that the compiler gives to the proofs that its default tactic finds. Their statements are
 /// goals of another module, which only today's source makes.
@@ -31,6 +33,7 @@ struct Entry {
 struct Seen {
     kept: BTreeMap<String, Entry>,
     asked: BTreeSet<String>,
+    stopped: BTreeMap<String, u64>,
     taken: BTreeSet<String>,
     refused: BTreeSet<String>,
 }
@@ -39,8 +42,16 @@ struct Seen {
 pub(super) struct Stored {
     path: PathBuf,
     axioms: BTreeSet<String>,
+    /// `LIMIT_VARIABLE`: a goal that the store has steps for is searched with at most so many times those, and at least
+    /// so many. With it the file is read and not written: a run of a damaged text must not replace what a whole one found.
+    limit: Option<(u64, u64)>,
     held: BTreeMap<String, Entry>,
     seen: Mutex<Seen>,
+}
+
+fn factor_and_floor(text: &str) -> Option<(u64, u64)> {
+    let (factor, floor) = text.split_once(',')?;
+    Some((factor.trim().parse().ok()?, floor.trim().parse().ok()?))
 }
 
 /// The next field of `rest`: a length and that many bytes.
@@ -92,6 +103,7 @@ impl Stored {
         Some(Stored {
             path,
             axioms: axioms(),
+            limit: std::env::var(LIMIT_VARIABLE).ok().and_then(|it| factor_and_floor(&it)),
             held,
             seen: Mutex::default(),
         })
@@ -106,6 +118,13 @@ impl Stored {
     /// was asked for.
     pub(super) fn end(&self) {
         let seen = self.seen();
+        for (name, limit) in &seen.stopped {
+            eprintln!("LIMIT\t{name}\t{limit}");
+        }
+        eprintln!("FOUND\t{}\t{}\t{}", seen.taken.len(), seen.refused.len(), seen.asked.len());
+        if self.limit.is_some() {
+            return;
+        }
         let mut all = self.held.clone();
         all.extend(seen.kept.clone());
         let mut bytes = HEAD.to_vec();
@@ -122,7 +141,6 @@ impl Stored {
         if let Err(error) = std::fs::write(&self.path, bytes) {
             eprintln!("antt: can't keep the proofs in {}: {error}", self.path.display());
         }
-        eprintln!("FOUND\t{}\t{}\t{}", seen.taken.len(), seen.refused.len(), seen.asked.len());
     }
 }
 
@@ -145,6 +163,16 @@ impl StoredProofs for Stored {
             return;
         };
         self.seen().kept.insert(name, Entry { searched, body });
+    }
+
+    fn limit(&self, name: &str) -> Option<u64> {
+        let (factor, floor) = self.limit?;
+        let healthy = self.held.get(&key(name))?.searched.largest_task;
+        Some(healthy.saturating_mul(factor).max(floor))
+    }
+
+    fn stopped(&self, name: &str, limit: u64) {
+        self.seen().stopped.insert(name.to_string(), limit);
     }
 
     fn allows(&self, axiom: &str) -> bool {

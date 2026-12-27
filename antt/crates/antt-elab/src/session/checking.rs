@@ -3337,6 +3337,7 @@ impl<'a> Checking<'a, '_> {
             allow_holes: self.opts.allow_holes,
             stored: self.opts.stored.clone(),
             given: None,
+            search_limit: None,
             fault: self.fault.clone(),
             caught: Default::default(),
             // (asked of the file that the report is of, and of nothing that it imports)

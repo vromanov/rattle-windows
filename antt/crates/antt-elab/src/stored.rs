@@ -26,6 +26,11 @@ pub trait StoredProofs: Send + Sync + std::fmt::Debug {
     /// The kernel admitted `name` with this body. `searched`: what this run's search for it took; none, if the body was
     /// the one that the store gave, whose count then stands.
     fn keep(&self, name: &str, body: Vec<u8>, searched: Option<Searched>);
+    /// The most steps that a task of the search for `name` may take, if the store sets a limit for it. A limit says
+    /// when a search ends, never what the kernel accepts.
+    fn limit(&self, name: &str) -> Option<u64>;
+    /// The search for `name` ended at the limit that [`StoredProofs::limit`] set.
+    fn stopped(&self, name: &str, limit: u64);
     /// Whether the run allows a proof to rest on this axiom. A body that rests on another one is not kept: it would
     /// fail every later run that takes it.
     fn allows(&self, axiom: &str) -> bool;

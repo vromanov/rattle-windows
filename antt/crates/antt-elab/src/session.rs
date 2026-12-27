@@ -1212,6 +1212,8 @@ struct Elaborating {
     stored: Option<std::sync::Arc<dyn crate::stored::StoredProofs>>,
     /// the body from the store for the run under way: the name of its sealed definition, and the term
     given: Option<(std::sync::Arc<str>, antt_terms::syntax::TmId)>,
+    /// `StoredProofs::limit` of the search under way
+    search_limit: Option<u64>,
     /// a test's fault, if any (`check_with_fault`)
     fault: TestFault,
     /// every panic that was caught while this `Elaborating` elaborated, and gone on from, in order
@@ -1340,6 +1342,7 @@ impl Elaborating {
             allow_holes: false,
             stored: None,
             given: None,
+            search_limit: None,
             fault: TestFault::default(),
             caught: Default::default(),
             // (asked of the file that the report is of, and of nothing that it imports)
