@@ -453,6 +453,31 @@ static void surrogate_cases(void) {
     leave_case("f-half");
 }
 
+static BOOL WINAPI full_disk(HANDLE h) {
+    (void)h;
+    SetLastError(ERROR_DISK_FULL);
+    return FALSE;
+}
+
+/* A write that the disk refuses is told. */
+static void flush_cases(void) {
+    enter_case("f-flush");
+    put_text("f", "x");
+    SYS(83, "d", 0755, 0, 0, 0, 0);
+    long long reads = open_at(-100, "f", 0), folder = open_at(-100, "d", 0x10000), writes = open_at(-100, "f", 1);
+    long long a = SYS(74, writes, 0, 0, 0, 0, 0), b = SYS(74, reads, 0, 0, 0, 0, 0), c = SYS(74, folder, 0, 0, 0, 0, 0);
+    CHECK(a == 0 && b == 0 && c == 0, "flush: a file open for writing or reading, and a folder (%lld, %lld, %lld)", a, b, c);
+    int slot = iat_slot("FlushFileBuffers");
+    uint64_t real = iat[slot];
+    iat[slot] = (uint64_t)full_disk;
+    a = SYS(74, writes, 0, 0, 0, 0, 0);
+    b = SYS(75, writes, 0, 0, 0, 0, 0);
+    iat[slot] = real;
+    CHECK(a == -28 && b == -28, "flush: fsync and fdatasync say that the disk is full (%lld, %lld)", a, b);
+    SYS(3, reads, 0, 0, 0, 0, 0); SYS(3, folder, 0, 0, 0, 0, 0); SYS(3, writes, 0, 0, 0, 0, 0);
+    leave_case("f-flush");
+}
+
 static void fault_cases(void) {
     names_cases();
     append_cases();
@@ -462,4 +487,5 @@ static void fault_cases(void) {
     errno_cases();
     linux_name_cases();
     surrogate_cases();
+    flush_cases();
 }

@@ -2041,6 +2041,21 @@ static i64 program_path(void **iat, struct state *st, char *buf, u64 size) {
     return length;
 }
 
+/* A write that the disk refuses may be told here alone, so a failed flush is said. Windows flushes through a handle that
+   may write and Linux through any, so a file that is open for reading gets such a handle. A read-only file refuses one:
+   nothing was written to it through this descriptor. */
+static i64 flush_file(void **iat, struct fd *f) {
+    if (CALL(fn_FlushFileBuffers, FlushFileBuffers)(f->handle)) return 0;
+    u32 e = CALL(fn_GetLastError, GetLastError)();
+    if (e != 5 || (f->flags & O_ACCMODE)) return errno_of(e);
+    fn_ReOpenFile reopen = (fn_ReOpenFile)of_kernel(iat, "ReOpenFile");
+    HANDLE writes = reopen ? reopen(f->handle, GENERIC_WRITE, FILE_SHARE_ALL, 0) : INVALID_HANDLE;
+    if (writes == INVALID_HANDLE) return 0;
+    i64 r = CALL(fn_FlushFileBuffers, FlushFileBuffers)(writes) ? 0 : errno_of(CALL(fn_GetLastError, GetLastError)());
+    CALL(fn_CloseHandle, CloseHandle)(writes);
+    return r;
+}
+
 static i64 change_folder(void **iat, struct state *st, const char *path) {
     i64 len = win_path(iat, path, 0, st->path_a);
     if (len < 0) return len;
@@ -2227,8 +2242,7 @@ static i64 call_locked(void **iat, struct state *st, i64 nr, struct args *a) {
     }
     case 74: case 75:                                   /* fsync, fdatasync */
         if (!(f = fd_of(st, A0))) return -EBADF;
-        if (f->kind == K_FILE) CALL(fn_FlushFileBuffers, FlushFileBuffers)(f->handle);
-        return 0;
+        return f->kind == K_FILE ? flush_file(iat, f) : 0;
     case 21: case 269: case 439: {                      /* access, faccessat, faccessat2 */
         const wchar *base = nr == 21 ? 0 : dir_base(st, A0, &error);
         if (nr != 21 && error) return error;
