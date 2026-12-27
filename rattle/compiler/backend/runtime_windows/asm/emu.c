@@ -158,6 +158,7 @@ struct state {
 #define O_EXCL 0x80
 #define O_TRUNC 0x200
 #define O_APPEND 0x400
+#define O_NONBLOCK 0x800
 #define O_DIRECTORY 0x10000
 #define O_PATH 0x200000
 #define AT_FDCWD (-100)
@@ -843,6 +844,20 @@ static i64 do_open(void **iat, struct state *st, i64 dirfd, const char *path, u6
     return r < 0 ? r : keep_open(iat, st, h, is_dir, flags, w, len);
 }
 
+typedef i32 (API *fn_SetNamedPipeHandleState)(HANDLE, u32 *, u32 *, u32 *);
+
+/* Whether a pipe's reads and writes wait. Windows keeps it with the pipe's end, as Linux does with the file, so the
+   copies of a descriptor share it. A device that isn't a pipe stays as it is. */
+static i64 pipe_waits(void **iat, struct fd *f, u32 flags) {
+    u32 mode = (flags & O_NONBLOCK) != 0;               /* PIPE_NOWAIT */
+    if (!f->device) {
+        fn_SetNamedPipeHandleState set = (fn_SetNamedPipeHandleState)of_kernel(iat, "SetNamedPipeHandleState");
+        if (!set(f->handle, &mode, 0, 0)) return errno_of(CALL(fn_GetLastError, GetLastError)());
+    }
+    f->flags = (f->flags & ~(u32)O_NONBLOCK) | (flags & O_NONBLOCK);
+    return 0;
+}
+
 typedef i32 (API *fn_closesocket)(HANDLE);
 static void close_socket(struct state *st, HANDLE s);
 
@@ -890,7 +905,8 @@ static i64 do_read(void **iat, struct fd *f, u8 *buf, u64 len, i64 offset) {
     i32 ok = CALL(fn_ReadFile, ReadFile)(f->handle, buf, (u32)len, &got, 0);
     u32 e = ok ? 0 : CALL(fn_GetLastError, GetLastError)();
     if (offset >= 0) CALL(fn_SetFilePointerEx, SetFilePointerEx)(f->handle, saved, 0, 0);
-    if (!ok) return (e == 109 || e == 38) ? 0 : e == 5 ? -EBADF : errno_of(e);   /* a closed pipe or the end; no right */
+    /* 232: an empty pipe that doesn't wait. */
+    if (!ok) return (e == 109 || e == 38) ? 0 : e == 232 ? -EAGAIN : e == 5 ? -EBADF : errno_of(e);   /* a closed pipe or the end; no right */
     return got;
 }
 
@@ -933,10 +949,10 @@ static i64 do_write(void **iat, struct fd *f, const u8 *buf, u64 len, i64 offset
         if (!CALL(fn_SetFilePointerEx, SetFilePointerEx)(f->handle, 0, &saved, 1)) return -ESPIPE;
         CALL(fn_SetFilePointerEx, SetFilePointerEx)(f->handle, offset, 0, 0);
     }
-    u64 done = 0;
+    u64 done = 0, most = 0x7fffffff;
     i64 result = 0;
     while (done < len) {
-        u32 part = len - done > 0x7fffffff ? 0x7fffffff : (u32)(len - done);
+        u32 part = len - done > most ? (u32)most : (u32)(len - done);
         u32 put = 0;
         if (!CALL(fn_WriteFile, WriteFile)(f->handle, buf + done, part, &put, 0)) {
             u32 e = CALL(fn_GetLastError, GetLastError)();
@@ -944,7 +960,13 @@ static i64 do_write(void **iat, struct fd *f, const u8 *buf, u64 len, i64 offset
             break;
         }
         done += put;
-        if (put == 0) break;
+        if (put) continue;
+        /* A pipe that doesn't wait takes all of a write or none of it. Linux takes a part of a long one. */
+        if (f->kind == K_PIPE) {
+            if (part > 4096) { most = part / 2; continue; }
+            result = -EAGAIN;
+        }
+        break;
     }
     if (offset >= 0) CALL(fn_SetFilePointerEx, SetFilePointerEx)(f->handle, saved, 0, 0);
     return done ? (i64)done : result;
@@ -1317,7 +1339,6 @@ typedef void (API *fn_Sleep)(u32);
 #define NET(type, name) ((type)(st->net[N_##name]))
 #define WSAEWOULDBLOCK 10035
 #define WSAEMSGSIZE 10040
-#define O_NONBLOCK 0x800
 #define SOCK_NONBLOCK 0x800
 
 static i64 net_error(u32 e) {
@@ -2366,6 +2387,13 @@ static i64 call_locked(void **iat, struct state *st, i64 nr, struct args *a) {
             CALL(fn_CloseHandle, CloseHandle)(ends[1]);
             return wr;
         }
+        if (nr == 293 && (A1 & O_NONBLOCK)) {
+            if ((r = pipe_waits(iat, &st->fds[rd], (u32)A1)) < 0 || (r = pipe_waits(iat, &st->fds[wr], O_WRONLY | (u32)A1)) < 0) {
+                do_close(iat, st, rd);
+                do_close(iat, st, wr);
+                return r;
+            }
+        }
         ((i32 *)A0)[0] = (i32)rd;
         ((i32 *)A0)[1] = (i32)wr;
         return 0;
@@ -2381,6 +2409,7 @@ static i64 call_locked(void **iat, struct state *st, i64 nr, struct args *a) {
             }
             /* A file's handle appends or doesn't from the open on: to say yes and overwrite would lose data. */
             if (f->kind == K_FILE && ((u32)A2 ^ f->flags) & O_APPEND) return -EINVAL;
+            if (f->kind == K_PIPE) return pipe_waits(iat, f, (u32)A2);
             return 0;
         case 3: return f->flags;                        /* F_GETFL */
         case 0: case 1030: {                            /* F_DUPFD, F_DUPFD_CLOEXEC */
