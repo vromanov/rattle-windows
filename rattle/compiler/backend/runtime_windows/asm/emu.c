@@ -1211,7 +1211,10 @@ static i64 same_kind(void **iat, struct state *st) {
 /* The errno of a move that failed, which either name may be the cause of. */
 static i64 rename_errno(void **iat, struct state *st, u32 e) {
     int from = CALL(fn_GetFileAttributesW, GetFileAttributesW)(st->path_a) == 0xffffffffu;
-    return path_errno(iat, from ? st->path_a : st->path_b, e);
+    const wchar *path = from ? st->path_a : st->path_b;
+    /* Of a name that leads through a file, ReFS says ERROR_INVALID_PARAMETER where NTFS says ERROR_PATH_NOT_FOUND. */
+    if (e == 87 && path_errno(iat, path, 3) == -ENOTDIR) return -ENOTDIR;
+    return path_errno(iat, path, e);
 }
 
 typedef void (API *fn_GetSystemTimePreciseAsFileTime)(u64 *);
