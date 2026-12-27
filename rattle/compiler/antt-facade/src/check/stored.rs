@@ -17,9 +17,7 @@ use std::sync::Mutex;
 const VARIABLE: &str = "RATTLE_FOUND";
 /// `K,FLOOR`: see `Stored::limit`.
 const LIMIT_VARIABLE: &str = "RATTLE_SEARCH_LIMIT";
-/// Also how a caller learns that this program keeps nothing of a declaration whose body it wasn't handed, so that the
-/// file can be lent to a run of a changed text: one that did ended at such a proof. It writes `1`.
-const HEAD: &[u8] = b"rattle found proofs 2\n";
+const HEAD: &[u8] = b"rattle found proofs 1\n";
 /// The part of a module's name that the compiler gives to the proofs that its default tactic finds. Their statements are
 /// goals of another module, which only today's source makes.
 const ANSWERS: &str = "-answers";

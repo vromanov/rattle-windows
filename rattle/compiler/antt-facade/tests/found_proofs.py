@@ -16,7 +16,7 @@ import struct
 import subprocess
 import sys
 
-HEAD = b"rattle found proofs 2\n"
+HEAD = b"rattle found proofs 1\n"
 
 RULE = """load("@rattle//bazel:rules.bzl", "rattle_library")
 rattle_library(name = "{name}", deps = [{deps}]{more})
