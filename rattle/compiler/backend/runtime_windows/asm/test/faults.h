@@ -162,10 +162,12 @@ static void names_cases(void) {
 
 /* This program again with these words, in this folder: a case that needs a process of its own. Its lines come out among
    ours, and `input` is its standard input. */
+static const wchar_t *extra_word = L"";  /* a last argument that isn't ASCII */
+
 static HANDLE start_again(const char *words, HANDLE input, HANDLE errors, wchar_t *block) {
     wchar_t program[MAX_PATH], line[MAX_PATH + 200];
     GetModuleFileNameW(0, program, MAX_PATH);
-    swprintf(line, MAX_PATH + 200, L"\"%ls\" %hs", program, words);
+    swprintf(line, MAX_PATH + 200, L"\"%ls\" %hs %ls", program, words, extra_word);
     STARTUPINFOW start = {sizeof start};
     PROCESS_INFORMATION made;
     HANDLE self = GetCurrentProcess();
@@ -222,6 +224,7 @@ static int child_case(const char *name, const char *word) {
     }
     if (!strcmp(name, "start")) {
         if (!strcmp(word, "no-memory")) iat[iat_slot("VirtualAlloc")] = (uint64_t)no_room;
+        else if (!strcmp(word, "halves")) halves_wanted = 1;
         else big_wanted = atoi(word);
         enter_prestart();
         return 2;
@@ -291,6 +294,13 @@ static void start_cases(void) {
     long long code = end_of(start_again("child start 40", 0, 0, block));
     CHECK(code == 0, "start: 2.4 MiB of environment (%lld)", code);
     free(block);
+
+    SetEnvironmentVariableW(L"HALF", L"a\xd800z\x103\x20ac");
+    extra_word = L"x\xd800y\xd834\xdd1e\xdc00";
+    code = end_of(start_again("child start halves", 0, 0, 0));
+    CHECK(code == 0, "start: names that are no UTF-8 (%lld)", code);
+    extra_word = L"";
+    SetEnvironmentVariableW(L"HALF", 0);
 
     HANDLE read, write;
     char said[400] = {0};

@@ -69,6 +69,7 @@ static void child_main(void) {
 static volatile int linux_argc = -1;
 static char linux_seen[512];
 static int big_wanted;                  /* the start case: this many variables BIG00, BIG01, ... must all arrive whole */
+static int halves_wanted;               /* the start case with half a pair in an argument and in a variable */
 void __stdcall check_linux_stack(uint64_t *sp) {
     linux_argc = (int)sp[0];
     char **argv = (char**)(sp + 1);
@@ -87,6 +88,12 @@ void __stdcall check_linux_stack(uint64_t *sp) {
         for (int i = 0; i < envc; i++)
             if (!strncmp(envp[i], "BIG", 3) && strlen(envp[i]) == 6 + (size_t)((envp[i][4] - '0') % 2 ? 90000 : 30000)) whole++;
         CHECK(whole == big_wanted, "start: %d of %d variables of 30,000 letters arrive whole", whole, big_wanted);
+    }
+    if (halves_wanted) {
+        int argument = 0, variable = 0;
+        for (int i = 1; i < linux_argc; i++) argument += !strcmp(argv[i], "x\xed\xa0\x80y\xf0\x9d\x84\x9e\xed\xb0\x80");
+        for (int i = 0; i < envc; i++) variable += !strcmp(envp[i], "HALF=a\xed\xa0\x80z\xc4\x83\xe2\x82\xac");
+        CHECK(argument == 1 && variable == 1, "start: half a pair arrives in an argument and in a variable as its own three bytes (%d, %d)", argument, variable);
     }
     ExitProcess(failures ? 1 : 0);
 }
@@ -193,6 +200,7 @@ static int __stdcall mixed(double a, int b, double c, long long d, int e) { retu
 
 static void enter_prestart(void);
 #include "faults.h"
+#include "rest.h"
 #include "fuzz.h"
 static int old_wanted; static char **child_words; static unsigned fuzz_count; static uint64_t fuzz_seed;
 /* The pack. `harness pack DIR` writes a pack of the folder DIR\external and, beside it, what a step leaves on the disk:
@@ -343,6 +351,23 @@ static int pack_tests(void) {
         CHECK(held != INVALID_HANDLE_VALUE && fd < 0, "pack: a folder that the disk holds back is not listed by the pack alone (%lld)", fd);
         if (fd >= 0) SYS(3, fd, 0, 0, 0, 0, 0);
         CloseHandle(held);
+    }
+    /* The pack is read only: what would change one of its files or names says so, and it is read as before. */
+    {
+        fd = SYS(257, -100, BELOW("a/written/new"), 0x241, 0644, 0, 0);
+        SYS(1, fd, "new", 3, 0, 0, 0);
+        SYS(3, fd, 0, 0, 0, 0, 0);
+        char from[700];
+        strcpy(from, path);
+        long long removed = SYS(87, BELOW("a/Lib.antt"), 0, 0, 0, 0, 0), over = SYS(82, from, path, 0, 0, 0, 0);
+        long long away = SYS(82, path, from, 0, 0, 0, 0);
+        CHECK(removed == -30 && over == -30 && away == -30, "pack: no remove, no rename over or away (%lld, %lld, %lld)", removed, over, away);
+        fd = SYS(257, -100, path, 0, 0, 0, 0);
+        long long copy = SYS(32, fd, 0, 0, 0, 0, 0);
+        n = SYS(0, copy, text, 6, 0, 0, 0);
+        CHECK(copy >= 3 && n == 6 && !memcmp(text, "packed", 6) && SYS(3, fd, 0, 0, 0, 0, 0) == 0 && SYS(0, copy, text, 5, 0, 0, 0) == 5,
+              "pack: and a descriptor of one can be copied (%lld)", copy);
+        SYS(3, copy, 0, 0, 0, 0, 0);
     }
 #undef BELOW
     printf("%s: %d failures\n", "pack", failures);
@@ -715,6 +740,7 @@ static DWORD WINAPI tests(void *unused) {
     Sleep(50);
 
     fault_cases();
+    rest_cases();
 
     printf("failures before prestart: %d\n", failures); fflush(stdout);
     enter_prestart();
