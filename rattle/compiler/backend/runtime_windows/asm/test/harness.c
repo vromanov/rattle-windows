@@ -186,7 +186,7 @@ static int __stdcall mixed(double a, int b, double c, long long d, int e) { retu
 
 #include "faults.h"
 #include "fuzz.h"
-static int old_wanted; static unsigned fuzz_count; static uint64_t fuzz_seed;
+static int old_wanted; static char **child_words; static unsigned fuzz_count; static uint64_t fuzz_seed;
 /* The pack. `harness pack DIR` writes a pack of the folder DIR\external and, beside it, what a step leaves on the disk:
    then every call below goes through a process that was given the pack. */
 static const char *pack_dir;
@@ -348,6 +348,7 @@ static DWORD WINAPI tests(void *unused) {
     set_windows_stack();
     if (fuzz_count) ExitProcess(fuzz(fuzz_seed, fuzz_count));
     if (pack_dir) ExitProcess(pack_tests());
+    if (child_words) ExitProcess(child_case(child_words[0], child_words[1]));
 
     /* Letters typed at a console, read in pieces that cut them. */
     if (!GetConsoleWindow() && !AllocConsole()) printf("no console\n");
@@ -729,6 +730,7 @@ int main(int argc, char **argv) {
     old_wanted = argc > 1 && !strcmp(argv[1], "old");
     if (argc > 3 && !strcmp(argv[1], "fuzz")) { fuzz_seed = strtoull(argv[2], 0, 10); fuzz_count = strtoul(argv[3], 0, 10); }
     if (argc > 2 && !strcmp(argv[1], "pack")) pack_dir = argv[2];
+    if (argc > 3 && !strcmp(argv[1], "child")) child_words = argv + 2;
     HANDLE t = CreateThread(0, 4 << 20, tests, 0, 0, 0);   /* commits 4 MiB */
     WaitForSingleObject(t, INFINITE);
     return 3;

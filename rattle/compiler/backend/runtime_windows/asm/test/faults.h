@@ -160,6 +160,87 @@ static void names_cases(void) {
     leave_case("f-names");
 }
 
+/* This program again with these words, in this folder: a case that needs a process of its own. Its lines come out among
+   ours, and `input` is its standard input. */
+static HANDLE start_again(const char *words, HANDLE input, char *block) {
+    char program[MAX_PATH], line[MAX_PATH + 200];
+    GetModuleFileNameA(0, program, MAX_PATH);
+    snprintf(line, sizeof line, "\"%s\" %s", program, words);
+    STARTUPINFOA start = {sizeof start};
+    PROCESS_INFORMATION made;
+    HANDLE self = GetCurrentProcess();
+    start.dwFlags = STARTF_USESTDHANDLES;
+    DuplicateHandle(self, GetStdHandle(STD_OUTPUT_HANDLE), self, &start.hStdOutput, 0, TRUE, DUPLICATE_SAME_ACCESS);
+    start.hStdError = start.hStdOutput;
+    start.hStdInput = input;
+    if (input) SetHandleInformation(input, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+    int ok = CreateProcessA(program, line, 0, 0, TRUE, 0, block, 0, &start, &made);
+    CloseHandle(start.hStdOutput);
+    if (!ok) { printf("FAIL cannot start %s\n", words); failures++; return 0; }
+    CloseHandle(made.hThread);
+    return made.hProcess;
+}
+
+static long long end_of(HANDLE process) {
+    DWORD code = 99;
+    if (!process) return -1;
+    if (WaitForSingleObject(process, 60000) != WAIT_OBJECT_0) TerminateProcess(process, 98);
+    WaitForSingleObject(process, INFINITE);
+    GetExitCodeProcess(process, &code);
+    CloseHandle(process);
+    return code;
+}
+
+/* What a process that start_again began does. */
+static int child_case(const char *name, const char *word) {
+    if (!strcmp(name, "append")) {
+        char line[32], st[144];
+        long long fd = open_at(-100, "log", 0x441);
+        while (SYS(4, "go", st, 0, 0, 0, 0) != 0) Sleep(1);
+        for (int i = 0; i < 5000; i++) {
+            int n = snprintf(line, sizeof line, "%s %08d\n", word, i);
+            if (SYS(1, fd, line, n, 0, 0, 0) != n) return 2;
+        }
+        return fd < 0;
+    }
+    return 3;
+}
+
+static void append_cases(void) {
+    enter_case("f-append");
+    HANDLE one = start_again("child append AAAA", 0, 0), two = start_again("child append BBBB", 0, 0);
+    put_text("go", "");
+    long long first = end_of(one), second = end_of(two);
+    long long fd = open_at(-100, "log", 0), lines = 0, n;
+    static char read[65536];
+    while ((n = SYS(0, fd, read, sizeof read, 0, 0, 0)) > 0) for (long long i = 0; i < n; i++) lines += read[i] == '\n';
+    SYS(3, fd, 0, 0, 0, 0, 0);
+    CHECK(first == 0 && second == 0 && lines == 10000, "append: two processes add 5,000 lines each, and all stay (%lld of 10000)", lines);
+
+    put_text("a", "start");
+    fd = open_at(-100, "a", 0x401);
+    SYS(8, fd, 0, 0, 0, 0, 0);
+    long long wrote = SYS(1, fd, "+w", 2, 0, 0, 0), at = SYS(18, fd, "+p", 2, 0, 0, 0);
+    CHECK(wrote == 2 && at == 2 && !strcmp(text_of("a"), "start+w+p"), "append: after lseek, and at a position, it still adds at the end (%s)", text_of("a"));
+    char st[144];
+    CHECK(SYS(5, fd, st, 0, 0, 0, 0) == 0 && *(long long *)(st + 48) == 9 && SYS(77, fd, 3, 0, 0, 0, 0) == 0 && !strcmp(text_of("a"), "sta"),
+          "append: fstat and ftruncate on such a file (%s)", text_of("a"));
+    SYS(1, fd, "!", 1, 0, 0, 0);
+    SYS(3, fd, 0, 0, 0, 0, 0);
+    fd = open_at(-100, "a", 0x402);
+    char got[16] = {0};
+    CHECK(SYS(0, fd, got, 15, 0, 0, 0) == 4 && !strcmp(got, "sta!"), "append: opened for reading too (%s)", got);
+    SYS(3, fd, 0, 0, 0, 0, 0);
+    fd = open_at(-100, "a", 0x641);
+    CHECK(fd >= 0 && SYS(1, fd, "new", 3, 0, 0, 0) == 3 && !strcmp(text_of("a"), "new"), "append: with O_TRUNC the old text goes (%s)", text_of("a"));
+    SYS(3, fd, 0, 0, 0, 0, 0);
+    fd = open_at(-100, "a", 0);
+    CHECK(SYS(77, fd, 1, 0, 0, 0, 0) == -22 && !strcmp(text_of("a"), "new"), "append: a file that is open for reading alone isn't cut");
+    SYS(3, fd, 0, 0, 0, 0, 0);
+    leave_case("f-append");
+}
+
 static void fault_cases(void) {
     names_cases();
+    append_cases();
 }

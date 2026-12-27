@@ -482,6 +482,27 @@ static int is_link_at(void **iat, const wchar *path) {
     return is;
 }
 
+/* What a handle of O_APPEND may do: FILE_GENERIC_WRITE without FILE_WRITE_DATA. Windows then puts each write at the end of
+   the file, as one step even among processes. */
+#define APPEND_ONLY 0x00120114u
+
+typedef HANDLE (API *fn_ReOpenFile)(HANDLE, u32, u32, u32);
+
+/* Makes the open file `length` bytes long, and leaves its position. A handle that only appends may not, so for one
+   another handle of the same file is asked for. */
+static i64 set_length(void **iat, HANDLE h, i64 length, int appends) {
+    i64 saved = 0;
+    CALL(fn_SetFilePointerEx, SetFilePointerEx)(h, 0, &saved, 1);
+    fn_ReOpenFile reopen = appends ? (fn_ReOpenFile)of_kernel(iat, "ReOpenFile") : 0;
+    HANDLE writes = reopen ? reopen(h, GENERIC_WRITE, FILE_SHARE_ALL, 0) : h;
+    if (writes == INVALID_HANDLE) return errno_of(CALL(fn_GetLastError, GetLastError)());
+    i32 ok = CALL(fn_SetFilePointerEx, SetFilePointerEx)(writes, length, 0, 0) && CALL(fn_SetEndOfFile, SetEndOfFile)(writes);
+    u32 e = ok ? 0 : CALL(fn_GetLastError, GetLastError)();
+    if (writes != h) CALL(fn_CloseHandle, CloseHandle)(writes);
+    else CALL(fn_SetFilePointerEx, SetFilePointerEx)(h, saved, 0, 0);
+    return ok ? 0 : errno_of(e);
+}
+
 /* Opens the path in `w` as `flags` ask. Uses no state, so that opens of several threads don't wait for one another. */
 static i64 new_fd(struct state *st, HANDLE h, u32 kind, u32 flags);
 
@@ -640,6 +661,8 @@ static i64 open_path(void **iat, const wchar *w, u64 flags, HANDLE *out, int *ou
     else if ((flags & O_ACCMODE) == O_WRONLY) access = GENERIC_WRITE;
     else if ((flags & O_ACCMODE) == O_RDWR) access = GENERIC_READ | GENERIC_WRITE;
     else access = GENERIC_READ;
+    int appends = (flags & O_APPEND) && (flags & O_ACCMODE) != 0 && !(flags & O_PATH);
+    if (appends) access = APPEND_ONLY | ((flags & O_ACCMODE) == O_RDWR ? GENERIC_READ : 0);
     if (is_dir) access = GENERIC_READ;
 
     u32 disposition = 3;                                  /* OPEN_EXISTING */
@@ -648,10 +671,13 @@ static i64 open_path(void **iat, const wchar *w, u64 flags, HANDLE *out, int *ou
     else if (flags & O_CREAT) disposition = 4;           /* OPEN_ALWAYS */
     else if (flags & O_TRUNC) disposition = 5;           /* TRUNCATE_EXISTING */
 
+    /* CREATE_ALWAYS and TRUNCATE_EXISTING need the right to write anywhere: an appending file is cut once it is open. */
+    if (appends && (flags & O_TRUNC)) disposition = disposition == 2 ? 4 : disposition == 5 ? 3 : disposition;
+
     /* With O_NOFOLLOW the link itself is opened, and then refused, so that nothing can put a link there in between. */
     u32 how = flags & O_NOFOLLOW ? FILE_FLAG_OPEN_REPARSE_POINT : 0;
     if (how && (attributes & FILE_ATTRIBUTE_REPARSE_POINT) && exists && !is_link_at(iat, w)) how = 0;
-    if (how && exists && (disposition == 2 || disposition == 5) && is_link_at(iat, w)) return -ELOOP;
+    if (how && exists && (flags & O_TRUNC) && is_link_at(iat, w)) return -ELOOP;
     HANDLE h = CALL(fn_CreateFileW, CreateFileW)(w, access, FILE_SHARE_ALL, 0, disposition,
                                                  FILE_FLAG_BACKUP_SEMANTICS | 0x80 | how, 0);
     if (h == INVALID_HANDLE) return errno_of(CALL(fn_GetLastError, GetLastError)());
@@ -667,6 +693,10 @@ static i64 open_path(void **iat, const wchar *w, u64 flags, HANDLE *out, int *ou
     }
     /* In any folder, names such as CON and COM1 are devices, and reading one could wait forever. */
     if (!is_dir && CALL(fn_GetFileType, GetFileType)(h) == 2) { CALL(fn_CloseHandle, CloseHandle)(h); return -EACCES; }
+    if (appends && (flags & O_TRUNC) && !is_dir) {
+        i64 r = set_length(iat, h, 0, 1);
+        if (r < 0) { CALL(fn_CloseHandle, CloseHandle)(h); return r; }
+    }
     *out = h;
     *out_dir = is_dir;
     return 0;
@@ -823,8 +853,6 @@ static i64 do_write(void **iat, struct fd *f, const u8 *buf, u64 len, i64 offset
     if (offset >= 0) {
         if (!CALL(fn_SetFilePointerEx, SetFilePointerEx)(f->handle, 0, &saved, 1)) return -ESPIPE;
         CALL(fn_SetFilePointerEx, SetFilePointerEx)(f->handle, offset, 0, 0);
-    } else if (f->flags & O_APPEND) {
-        CALL(fn_SetFilePointerEx, SetFilePointerEx)(f->handle, 0, 0, 2);
     }
     u64 done = 0;
     i64 result = 0;
@@ -2056,23 +2084,22 @@ static i64 call_locked(void **iat, struct state *st, i64 nr, struct args *a) {
         HANDLE h;
         i64 opened = -1;
         void *held = 0;                                 /* a file that is opened here is seen by no other thread */
+        int appends = 0;
         if (nr == 76) {
             if ((opened = do_open(iat, st, AT_FDCWD, (const char *)A0, O_WRONLY)) < 0) return opened;
             h = st->fds[opened].handle;
         } else {
             if (!(f = fd_of(st, A0))) return -EBADF;
+            if (f->kind == K_FILE && !(f->flags & O_ACCMODE)) return -EINVAL;   /* not open for writing */
             h = f->handle;
+            appends = (f->flags & O_APPEND) != 0;
             held = &st->fd_locks[f->lock];
         }
-        i64 saved = 0;
         if (held) CALL(fn_SRWLock, AcquireSRWLockExclusive)(held);
-        CALL(fn_SetFilePointerEx, SetFilePointerEx)(h, 0, &saved, 1);
-        i32 ok = CALL(fn_SetFilePointerEx, SetFilePointerEx)(h, A1, 0, 0) && CALL(fn_SetEndOfFile, SetEndOfFile)(h);
-        u32 e = ok ? 0 : CALL(fn_GetLastError, GetLastError)();
-        CALL(fn_SetFilePointerEx, SetFilePointerEx)(h, saved, 0, 0);
+        r = set_length(iat, h, A1, appends);
         if (held) CALL(fn_SRWLock, ReleaseSRWLockExclusive)(held);
         if (opened >= 0) do_close(iat, st, opened);
-        return ok ? 0 : errno_of(e);
+        return r;
     }
     case 74: case 75:                                   /* fsync, fdatasync */
         if (!(f = fd_of(st, A0))) return -EBADF;
