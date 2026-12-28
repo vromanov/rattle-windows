@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Changed in a fork of github.com/qubitpage/rattle-windows: see NOTICE.
 
 //! The read recorder and group key (antt-elab `incr`), smoke-tested on the library: keys are a
 //! function of the scoped group (the same file elaborated twice gives the same keys; every key
@@ -33,6 +34,7 @@ fn opts() -> CheckOptions {
         limits: antt_terms::store::Limits::on(antt_terms::StackBudget::UNLIMITED),
         allow_holes: false,
         natives: antt_terms::native::NativeSet::default(),
+        stored: None,
         cache: Some(antt_elab::session::Cache { dir, threads: 0 }),
         cache_below: Vec::new(),
         passes: Vec::new(),
@@ -283,6 +285,7 @@ fn groups_are_reused_and_reuse_equals_fresh() {
         limits: antt_terms::store::Limits::on(antt_terms::StackBudget::UNLIMITED),
         allow_holes: false,
         natives: antt_terms::native::NativeSet::default(),
+        stored: None,
         cache: Some(antt_elab::session::Cache {
             dir: dir.clone(),
             threads: 0,

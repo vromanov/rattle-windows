@@ -26,8 +26,9 @@ Changes in this fork of github.com/qubitpage/rattle-windows, commit 31a6c67d5a6d
 
 - Copyright 2026 vromanov, under the Apache License 2.0. This fork builds rattle.exe and antt.dll, the checker of
   proofs, on Windows. Most of its new files lie in rattle/bootstrap/image/windows, docs/decisions and .github, beside
-  the files at the root that describe it. Each file of upstream that it changed says so at its top. These changed ones
-  cannot: antt/Cargo.lock, and in antt/ the pages of docs/elaborator/codes, the texts of crates/antt/tests/small_texts
+  the files at the root that describe it. Each file of upstream that it changed says so at its top, and
+  antt/docs/primer.md at its end. These changed ones cannot: antt/Cargo.lock, and in antt/ the pages of
+  docs/elaborator/codes, the texts of crates/antt/tests/small_texts, crates/antt/tests/unifier_rules/SitesMatch.antt
   and the fixtures surface/accept/opaque.antt and surface/reject/opaque/UnfoldInAroundARecursiveCall.antt. It is not a
   product of, or endorsed by, Anthropic or Qubitpage.
   Beyond the build, it changes which tactic the compiler tries first on a proof goal, lets antt.dll keep the proofs

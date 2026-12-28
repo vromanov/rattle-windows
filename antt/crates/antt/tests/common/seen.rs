@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Changed in a fork of github.com/qubitpage/rattle-windows: see NOTICE.
 
 //! What tests/schedule_oracle.rs and tests/walks_oracle.rs compare of two runs, and how.
 #![allow(dead_code)]
@@ -331,6 +332,8 @@ pub fn options(
         limits: antt_terms::store::Limits::on(stack),
         allow_holes,
         natives: Default::default(),
+        // (the oracle compares what searches find, so it starts from no proof that an earlier check found)
+        stored: None,
         cache: cache.map(|(dir, threads)| antt_elab::session::Cache {
             dir: dir.to_path_buf(),
             // (this field counts the threads BESIDE the calling one: `-j N` gives it N - 1)

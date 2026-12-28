@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Changed in a fork of github.com/qubitpage/rattle-windows: see NOTICE.
 
 //! What the command-line tests of `antt check DIR` share: reading the numbers out of a library's
 //! summary line, so that a test compares those and not the sentence.
@@ -45,6 +46,23 @@ pub fn unique() -> String {
             .map_or(0, |d| d.as_nanos()),
         CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     )
+}
+
+/// Makes `link` a symbolic link to `to`, which is read from the folder of `link` and need not exist. Windows has two kinds
+/// of them, for a file and for a folder.
+pub fn link(
+    to: impl AsRef<std::path::Path>,
+    link: impl AsRef<std::path::Path>,
+) -> std::io::Result<()> {
+    let (to, link) = (to.as_ref(), link.as_ref());
+    #[cfg(unix)]
+    return std::os::unix::fs::symlink(to, link);
+    #[cfg(windows)]
+    return if link.parent().is_some_and(|folder| folder.join(to).is_dir()) {
+        std::os::windows::fs::symlink_dir(to, link)
+    } else {
+        std::os::windows::fs::symlink_file(to, link)
+    };
 }
 
 /// Makes every `.antt` file in `dir`, and below it, a module of a library `scratch`: by the one-line project file, and by

@@ -132,6 +132,9 @@ The rest:
 - Both programs import only DLLs that Windows 11 brings, and each command refuses its program otherwise. They were not
   tried on a freshly installed Windows.
 - The first compiler comes from a toolchain: these sources don't bootstrap from nothing.
+- Of the 1,538 tests of AnTT's command line that ran to the end on Windows, 43 fail. Most want paths with `/`, or files
+  of Linux such as `/dev/full`. Two of the 207 test programs, `incremental_oracle` and `walks_oracle`, were stopped after
+  10 minutes. Coil takes `antt.dll`, not the command line.
 - `coil rattle` runs each compiler in Coil's sandbox. Nobody has reviewed all of the port's sources, so run the
   compiler that you built in a sandbox too.
 

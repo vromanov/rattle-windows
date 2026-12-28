@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Changed in a fork of github.com/qubitpage/rattle-windows: see NOTICE.
 
 //! Each of these makers gives the default limits on the stack budget that it is handed:
 //! `Limits::on`, `Globals::on`, `CheckOptions::on` and `antt_text::Session::on_stack`. `CheckOptions::under` gives the
@@ -47,6 +48,7 @@ fn each_maker_gives_the_defaults_on_the_budget_that_it_is_handed() {
             allow_holes: false,
             interfaces: Default::default(),
             natives: Default::default(),
+            stored: None,
             cache: None,
             cache_below: Vec::new(),
             passes: Vec::new(),
