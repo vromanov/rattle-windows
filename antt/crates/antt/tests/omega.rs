@@ -44,10 +44,10 @@ fn run(command: &str, tag: &str, other: Option<&str>, text: &str) -> std::proces
         .join(format!("omega-{tag}-{test:?}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let at = |p: &str| root.join(p).display().to_string();
+    let at = |p: &str| serde_json::json!(root.join(p));
     let project = format!(
         r#"{{ "name": "scratch", "src": ".", "native-extensions": ["nat"],
-  "mounts": {{ "native": "{}", "std": "{}" }} }}"#,
+  "mounts": {{ "native": {}, "std": {} }} }}"#,
         at("lib/native"),
         at("lib"),
     );

@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Changed in a fork of github.com/qubitpage/rattle-windows: see NOTICE.
 
 //! Writing a cache file whole or not at all: [`write_atomic`].
 
@@ -17,9 +18,9 @@ pub(crate) fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Res
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
     let tmp = write_temporary_beside(path, bytes, now)?;
-    let renamed = std::fs::rename(&tmp, path);
+    let renamed = crate::disk::rename(&tmp, path);
     if renamed.is_err() {
-        let _ = std::fs::remove_file(&tmp);
+        let _ = crate::disk::remove_file(&tmp);
     }
     renamed
 }
@@ -59,7 +60,7 @@ pub(crate) fn write_temporary_beside(
                 return match written {
                     Ok(()) => Ok(tmp),
                     Err(e) => {
-                        let _ = std::fs::remove_file(&tmp);
+                        let _ = crate::disk::remove_file(&tmp);
                         Err(e)
                     }
                 };

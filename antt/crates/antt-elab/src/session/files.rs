@@ -457,7 +457,7 @@ pub(crate) fn retire_artifact(
     if lies_below {
         return Retired::StaysBelow(first);
     }
-    match std::fs::remove_file(path) {
+    match crate::disk::remove_file(path) {
         Ok(()) => Retired::Removed,
         // (a file another process removed meanwhile is as good as removed)
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Retired::Removed,
@@ -527,7 +527,7 @@ pub(crate) fn retired_words(retired: &Retired) -> String {
 }
 
 /// What a message about a cache file that had to be deleted says next: that it was, or, when it
-/// could not be (`removed`: what `std::fs::remove_file` said; a file already gone is as good),
+/// could not be (`removed`: what [`crate::disk::remove_file`] said; a file already gone is as good),
 /// what to do instead.
 pub(crate) fn removal_words(path: &std::path::Path, removed: &std::io::Result<()>) -> String {
     match removed {

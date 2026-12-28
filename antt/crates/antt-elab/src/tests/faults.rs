@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Changed in a fork of github.com/qubitpage/rattle-windows: see NOTICE.
 
 //! What the session does when an invariant of antt's own breaks while a declaration is being
 //! elaborated (`session/words/runs.rs`, `TaskCx::task_or_bug`): that declaration is rejected, with an
@@ -1168,7 +1169,7 @@ fn each_place_of_a_catch_has_a_name_of_its_own() {
 /// (the loading of a checked file in `session/files.rs`, the installing of a record in `session/groups.rs`); two stand in the tests of `session/rests.rs`. Those of `session/entry.rs` go on, and
 /// push (`Entry::printing`; `Entry::print_what_was_kept`, round the scope checker's reading of the print). Those of `by_need.rs` and `artifact.rs` are of the second kind: they stand round
 /// the loading of some items of a checked file, or of a part, and round the entering of its rows, say what the loading of a whole one says, and raise the panic again. The first of `carried.rs` leaves it to be met again in `by_need.rs`; the second
-/// raises it again when the value is asked for; before that only a refusal ends the writing of parts. That of `session/fetched.rs` raises it again when the value is taken. Those of `values` hand it to whoever asked for the task. That of `session/kernel.rs` leaves a core text's refusal without words, and nothing is cached there; that of `long.rs` leaves a print without `let`s. Those of the other three files stand in their own tests. Those of `session/walks.rs` carry a job's panic to the loop, which raises it again at the module's turn. That of `session/held.rs` carries it to the caller, which raises it again, or for a later text opens a new session. A NEW CATCH fails this test: say here which kind it is, and if it goes on, have it push.
+/// raises it again when the value is asked for; before that only a refusal ends the writing of parts. That of `session/fetched.rs` raises it again when the value is taken. Those of `values` hand it to whoever asked for the task. That of `session/kernel.rs` leaves a core text's refusal without words, and nothing is cached there; that of `long.rs` leaves a print without `let`s. Those of the other three files stand in their own tests. Those of `session/walks.rs` carry a job's panic to the loop, which raises it again at the module's turn. The third of `session/refining.rs` stands round the reading of a stored proof (`Elaborating::stored_body`), which may leave the session half made: it says so and ends the process, and whoever started it runs again without the store. That of `session/held.rs` carries it to the caller, which raises it again, or for a later text opens a new session. A NEW CATCH fails this test: say here which kind it is, and if it goes on, have it push.
 #[test]
 fn every_catch_of_a_panic_in_this_crate_is_known() {
     fn sources(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
@@ -1193,11 +1194,7 @@ fn every_catch_of_a_panic_in_this_crate_is_known() {
             let n = (std::fs::read_to_string(f).expect("a source file"))
                 .matches("catch_unwind(")
                 .count();
-            let name = f
-                .strip_prefix(&src)
-                .expect("under src")
-                .display()
-                .to_string();
+            let name = super::slashed(f.strip_prefix(&src).expect("under src"));
             (n > 0).then_some((name, n))
         })
         .collect();
@@ -1215,7 +1212,7 @@ fn every_catch_of_a_panic_in_this_crate_is_known() {
         ("session/groups.rs", 1),
         ("session/held.rs", 1),
         ("session/kernel.rs", 1),
-        ("session/refining.rs", 2),
+        ("session/refining.rs", 3),
         ("session/rests.rs", 2),
         ("session/walks.rs", 1),
         ("session/words/runs.rs", 1),

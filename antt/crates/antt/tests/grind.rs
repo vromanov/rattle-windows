@@ -234,10 +234,10 @@ fn run_with(words: &[&str], tag: &str, files: &[(&str, &str)]) -> std::process::
     let dir = tmp.join(format!("grind-{tag}-{}", common::unique()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let at = |p: &str| root.join(p).display().to_string();
+    let at = |p: &str| serde_json::json!(root.join(p));
     let project = format!(
         r#"{{ "name": "scratch", "src": ".", "native-extensions": ["nat"],
-  "mounts": {{ "native": "{}", "std": "{}" }} }}"#,
+  "mounts": {{ "native": {}, "std": {} }} }}"#,
         at("lib/native"),
         at("lib"),
     );

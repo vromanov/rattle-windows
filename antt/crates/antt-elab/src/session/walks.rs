@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Changed in a fork of github.com/qubitpage/rattle-windows: see NOTICE.
 
 //! Modules walked side by side on threads. One thread keeps the graph and chooses. [`make`] takes all it needs by value and gives back all it leaves, so it can run on any thread.
 
@@ -637,7 +638,7 @@ impl Pool {
             globals.set_limits(globals.limits().with_stack(stack));
             let written = write(&closing, it, (&globals, &table, &scope));
             if let (Ok(written), Some((at, replaced))) = (&written, at) {
-                _ = replaced.map(std::fs::remove_file);
+                _ = replaced.map(crate::disk::remove_file);
                 let dir = at.parent().map_or(Ok(()), std::fs::create_dir_all);
                 let put = |()| crate::atomic_write::write_atomic(&at, &written.bytes);
                 closing.put = Some(dir.and_then(put));

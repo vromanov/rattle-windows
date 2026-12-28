@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Changed in a fork of github.com/qubitpage/rattle-windows: see NOTICE.
 
 //! What an error says is a list of typed parts, and `antt_syntax` spells it as
 //! antt's own front ends print it.
@@ -1581,11 +1582,7 @@ fn what_blames_antt_is_worded_in_known_places() {
         .filter_map(|f| {
             let text = std::fs::read_to_string(f).expect("a source file");
             let n = text.lines().filter(blames).count();
-            let name = f
-                .strip_prefix(&src)
-                .expect("under src")
-                .display()
-                .to_string();
+            let name = super::slashed(f.strip_prefix(&src).expect("under src"));
             (n > 0).then_some((name, n))
         })
         .collect();

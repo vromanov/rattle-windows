@@ -4868,7 +4868,7 @@ impl BuiltIn {
 impl Drop for BuiltIn {
     fn drop(&mut self) {
         if let Some(path) = self.path.as_ref().filter(|_| std::thread::panicking()) {
-            _ = std::fs::remove_file(path);
+            _ = crate::disk::remove_file(path);
         }
     }
 }

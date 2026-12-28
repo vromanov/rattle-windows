@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Changed in a fork of github.com/qubitpage/rattle-windows: see NOTICE.
 
 //! `std.M`, the M-type of a container, seen from another library: through the built binary, over the real
 //! `lib`. A client has its operations and lemmas, and cannot unfold the construction. The texts are the files of
@@ -107,8 +108,8 @@ fn clients_go_by_the_interface_alone_and_the_controls_are_refused() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("src")).unwrap();
     let project = format!(
-        r#"{{ "name": "scratch", "mounts": {{ "std": "{}" }} }}"#,
-        root.join("lib").display(),
+        r#"{{ "name": "scratch", "mounts": {{ "std": {} }} }}"#,
+        serde_json::json!(root.join("lib")),
     );
     std::fs::write(dir.join("antt-project.json"), project).unwrap();
     let mods: String = (MODULES.iter())

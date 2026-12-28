@@ -37,6 +37,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   these are: E172, E269, E291, E302 and R89 for operators, imports and unreadable files, C104 for the axioms of a
   module that another one passes on whole, C125 for old parts of a check that can't be moved away.
 - A program that is given a pack that it can't open ends with the path and the reason. It went on without it.
+- Two checks can share one cache on Windows, also an empty one. While one of them replaced a file, Windows refused it to
+  the other for about a millisecond, and that check ended with "Access is denied". Now it asks again for up to half
+  a second.
+- The tests of AnTT's elaborator pass on Windows: 6,335 of 6,335. 31 failed, most of them because they compared paths
+  written with `/`.
 The layer that answers Linux's system calls under a program, 23 faults:
 
 - A name means the file with exactly that name: `one.`, `one ` and `one` are three files. Long paths work.

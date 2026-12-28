@@ -625,7 +625,7 @@ fn replace(path: &std::path::Path, text: &str) -> std::io::Result<()> {
     let written = (old.metadata())
         .and_then(|old| new.set_permissions(old.permissions()))
         .and_then(|()| std::io::Write::write_all(&mut new, text.as_bytes()))
-        .and_then(|()| std::fs::rename(&beside, &path));
+        .and_then(|()| antt_elab::disk::rename(&beside, &path));
     written.inspect_err(|_| _ = std::fs::remove_file(&beside))
 }
 
@@ -1964,7 +1964,7 @@ fn interface(dir: &str, to: &str, opts: CheckOptions, jobs: &Jobs) -> ExitCode {
         let _ = std::fs::remove_file(&new);
         let mut file = std::fs::File::create_new(&new)?;
         (std::io::Write::write_all(&mut file, bytes))
-            .and_then(|()| std::fs::rename(&new, at))
+            .and_then(|()| antt_elab::disk::rename(&new, at))
             .inspect_err(|_| _ = std::fs::remove_file(&new))
     };
     match put(&format!("{to}.record"), &record).and_then(|()| put(to, &bytes)) {

@@ -9,6 +9,7 @@
 
 pub mod files;
 pub mod pack;
+pub mod shared;
 pub mod spelled;
 
 use std::collections::BTreeMap;

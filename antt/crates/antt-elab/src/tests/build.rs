@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Changed in a fork of github.com/qubitpage/rattle-windows: see NOTICE.
 
 //! The surface builder (src/build.rs) held against antt's own scope checker: every group the scope
 //! checker makes of a text is built again through the builder's public formers and must come out
@@ -4139,7 +4140,11 @@ fn what_belongs_to_no_group_cannot_carry_a_misuse_into_a_clean_one() {
     let ty = g.interval(at);
     let m = g.function(x, ty).expect_err("refused");
     assert_eq!(m.kind, MisuseKind::OtherGroup);
-    assert!(m.caller.file().ends_with("tests/build.rs"), "{}", m.caller);
+    assert!(
+        super::slashed(m.caller.file()).ends_with("tests/build.rs"),
+        "{}",
+        m.caller
+    );
     assert_eq!(m.caller.line(), line, "{}", m.caller);
     let _ = elsewhere;
 }

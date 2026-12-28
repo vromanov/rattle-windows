@@ -1,12 +1,13 @@
 //! The files that a check reads. On Windows some of them come from a pack (`libc::files`), not from the disk. The
-//! names are those of `std::fs`.
+//! names are those of `std::fs`. So are those of the calls that take a file away from a cache, which Windows refuses for
+//! a moment while another check is at the same file (`libc::shared`).
 
 #[cfg(windows)]
-pub use libc::files::*;
+pub use libc::{files::*, shared::{remove_file, rename}};
 
 #[cfg(not(windows))]
 pub use std::fs::{DirEntry, File, FileType, Metadata, ReadDir, canonicalize, metadata, read, read_dir,
-                  read_to_string, symlink_metadata};
+                  read_to_string, remove_file, rename, symlink_metadata};
 
 #[cfg(not(windows))]
 mod plain {

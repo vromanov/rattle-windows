@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Changed in a fork of github.com/qubitpage/rattle-windows: see NOTICE.
 
 //! The REUSE RULE's two halves (crate::incr; design note "Per-declaration reuse within a file"):
 //! making a [`Record`] of a group this run elaborated and admitted (or, under `--allow-holes`, holds
@@ -37,7 +38,7 @@ impl Saved {
         let mut pack = crate::records::Pack::read(path, module, library).0;
         made.iter().for_each(|it| pack.remove(it));
         match pack.is_empty() || pack.save(path).is_err() {
-            true => std::fs::remove_file(path),
+            true => crate::disk::remove_file(path),
             false => Ok(()),
         }
     }
