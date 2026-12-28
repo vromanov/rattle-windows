@@ -40,6 +40,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Two checks can share one cache on Windows, also an empty one. While one of them replaced a file, Windows refused it to
   the other for about a millisecond, and that check ended with "Access is denied". Now it asks again for up to half
   a second.
+- `antt info C:/FOLDER/FILE.antt` works on Windows. The colon of the drive was taken for that before a line's number.
+- All 207 test programs of AnTT's command line compile, on Windows too. Changes of this fork had left six of them behind,
+  and three others linked files as only Unix does.
 - The tests of AnTT's elaborator pass on Windows: 6,335 of 6,335. 31 failed, most of them because they compared paths
   written with `/`.
 The layer that answers Linux's system calls under a program, 23 faults:

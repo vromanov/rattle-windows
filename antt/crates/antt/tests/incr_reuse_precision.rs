@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Changed in a fork of github.com/qubitpage/rattle-windows: see NOTICE.
 
 //! PRECISION of the per-declaration reuse rule (crate::incr::reuse): which
 //! declaration groups a second check elaborates again — the cached-versus-fresh oracle
@@ -48,6 +49,7 @@ impl Cache {
             limits: antt_terms::store::Limits::on(antt_terms::StackBudget::UNLIMITED),
             allow_holes: false,
             natives: antt_terms::native::NativeSet::default(),
+            stored: None,
             cache: Some(antt_elab::session::Cache {
                 dir: self.0.clone(),
                 threads: 0,

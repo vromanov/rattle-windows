@@ -1,4 +1,3 @@
-<!-- Changed in a fork of github.com/qubitpage/rattle-windows: see NOTICE. -->
 # AnTT: a primer for an agent that writes proofs
 
 AnTT is a proof checker: a dependent type theory with Agda-like syntax and a Cartesian cubical core.
@@ -1278,3 +1277,5 @@ A hole in a lemma's place shows what is wanted there; `antt info` at its name sh
 - `src/Holes.antt` is unfinished on purpose: a bare hole, a named hole, a probe that does not fit, and a user of a holed declaration.
 - `src/Snippets.antt` holds the snippets of §4, and some of §5 and §6.
 - `src/Cubes.antt` holds the forms of `primer-cubes.md`.
+
+<!-- Changed in a fork of github.com/qubitpage/rattle-windows: see NOTICE. -->

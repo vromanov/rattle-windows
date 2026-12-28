@@ -4696,6 +4696,14 @@ impl LibrarySums {
     }
 }
 
+/// How many bytes of a path are its drive, whose colon begins no line number: 2 for `C:/x` on Windows, else 0.
+fn drive_of(path: &str) -> usize {
+    match path.as_bytes() {
+        [letter, b':', b'/' | b'\\', ..] if cfg!(windows) && letter.is_ascii_alphabetic() => 2,
+        _ => 0,
+    }
+}
+
 /// `antt info [--json] [--no-cache] [--step-limit N] [--allow-native-ext EXT,…] FILE:LINE:COL`: the token, type and
 /// definition site at a position, and the file's diagnostics — the hover/definition the editor
 /// would show, for the command line (docs/tooling.md, "two front doors") — and what antt filled
@@ -4720,15 +4728,17 @@ fn info(
         ExitCode::from(2)
     };
     let stretch = a_stretch(spec);
-    let mut parts = stretch.map_or(spec, |(from, _)| from).rsplitn(3, ':');
+    let place = stretch.map_or(spec, |(from, _)| from);
+    let (drive, below) = place.split_at(drive_of(place));
+    let mut parts = below.rsplitn(3, ':');
     let (col, line, file) = match (parts.next(), parts.next(), parts.next()) {
         (Some(c), Some(l), Some(f)) => match (l.parse::<usize>(), c.parse::<usize>()) {
-            (Ok(l), Ok(c)) => (c, l, f.to_owned()),
+            (Ok(l), Ok(c)) => (c, l, format!("{drive}{f}")),
             _ => return malformed(),
         },
-        // (no colon: a file)
-        (Some(f), None, None) if stretch.is_none() => {
-            return info_of_file(f, json, no_cache, step_limit, natives, out);
+        // (no colon but a drive's: a file)
+        (Some(_), None, None) if stretch.is_none() => {
+            return info_of_file(place, json, no_cache, step_limit, natives, out);
         }
         _ => return malformed(),
     };
