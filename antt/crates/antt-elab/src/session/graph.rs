@@ -2401,7 +2401,7 @@ impl DepGraph {
             cache.path_of(&m.text.name),
             cache.second_place_of(&m.text.name),
         );
-        let lies_at = |at: &std::path::Path| std::fs::read(at).is_ok_and(|old| old == file);
+        let lies_at = |at: &std::path::Path| crate::disk::read(at).is_ok_and(|old| old == file);
         let folder_of = |at: &std::path::Path| at.parent().map_or(Ok(()), std::fs::create_dir_all);
         // (A file in part is written only where it has moved. A module with a refusal is often made again; two runs may be at one directory, and a host may go by the files' dates.)
         let is_first = (in_part || m.at_its_second_place.get()) && lies_at(&first);
@@ -2409,7 +2409,7 @@ impl DepGraph {
             m.at_its_second_place.set(false);
         }
         if self.has_second_places && !m.at_its_second_place.get() {
-            let _ = std::fs::remove_file(&second);
+            let _ = crate::disk::remove_file(&second);
         }
         if is_first || m.at_its_second_place.get() && lies_at(&second) {
             return Ok(false);

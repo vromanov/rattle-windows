@@ -106,7 +106,7 @@ impl Interface {
         let (it, by) = match (packed, whole) {
             (Some(it), _) => it?,
             (None, true) => {
-                let all = Lent::from(std::fs::read(file).map_err(|e| e.to_string())?);
+                let all = Lent::from(crate::disk::read(file).map_err(|e| e.to_string())?);
                 let it = Interface::of(all.clone())?;
                 summed(&all).map(|()| it)?
             }

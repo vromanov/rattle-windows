@@ -595,3 +595,13 @@ pub(crate) fn stated_use(line: crate::session::entry::UseLine) -> crate::plugin:
         form: line.form,
     }
 }
+
+/// The file `at` below `dir`, where `at` has `/` between its parts: spelled as antt spells a path that it made itself.
+pub(crate) fn laid(dir: &std::path::Path, at: &str) -> std::path::PathBuf {
+    dir.join(at.replace('/', std::path::MAIN_SEPARATOR_STR))
+}
+
+/// `path` with `/` between its parts, whatever the system puts there, for a comparison with a path in a test's text.
+pub(crate) fn slashed(path: impl AsRef<std::path::Path>) -> String {
+    (path.as_ref().to_string_lossy()).replace(std::path::MAIN_SEPARATOR, "/")
+}

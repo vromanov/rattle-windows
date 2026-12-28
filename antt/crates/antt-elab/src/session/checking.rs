@@ -1766,7 +1766,7 @@ impl<'a> Checking<'a, '_> {
             match graph.has_second_places {
                 true => m.at_its_second_place.set(leaves_it),
                 // (a check that carries removes it, since the steps above look at the module's place alone)
-                false if leaves_it && std::fs::remove_file(&asking.path).is_ok() => {
+                false if leaves_it && crate::disk::remove_file(&asking.path).is_ok() => {
                     self.put_at_its_place.insert(k);
                 }
                 false => turn
@@ -2701,7 +2701,7 @@ impl<'a> Checking<'a, '_> {
                 // refused before anything entered the kernel: elaborate from source, and
                 // record the module source-only below rather than re-write the same bytes
                 // every run
-                let _ = std::fs::remove_file(&asking.path);
+                let _ = crate::disk::remove_file(&asking.path);
                 turn.checked_file = CheckedFile::PassedOver(e.clone());
                 turn.sticky_source_only = Some(e);
                 turn.refused_text = true;
@@ -4491,7 +4491,7 @@ impl<'a> Checking<'a, '_> {
             .iter()
             .flat_map(|it| self.put_untold.sorted().map(move |k| (it, k)))
         {
-            _ = std::fs::remove_file(cache.path_of(&graph.mods[*k].text.name));
+            _ = crate::disk::remove_file(cache.path_of(&graph.mods[*k].text.name));
         }
         // (also where the check starts over)
         if self.unwound.values().any(Option::is_some) {
@@ -4582,7 +4582,7 @@ impl<'a> Checking<'a, '_> {
             .filter(|k| !self.left_as_it_lay.contains(k));
         let files = (filed.chain(self.put_untold.sorted().copied()))
             .map(|k| graph.mods[k].place(cache))
-            .map(|at| (std::fs::remove_file(&at), at));
+            .map(|at| (crate::disk::remove_file(&at), at));
         let packs = self.packs_saved.lock().expect("nothing unwinds under it");
         let packs = packs.iter().map(|it| (it.take_back(), it.0.clone()));
         for (gone, at) in files.chain(packs) {

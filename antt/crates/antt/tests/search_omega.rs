@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Changed in a fork of github.com/qubitpage/rattle-windows: see NOTICE.
 
 //! `search L` tries `omega` where `L` holds its kit (spec §4.13, "Arithmetic"), through the built binary, over the real libraries.
 
@@ -33,10 +34,10 @@ fn project(tag: &str, text: &str) -> (PathBuf, PathBuf) {
         .join(format!("search-omega-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let at = |p: &str| root.join(p).display().to_string();
+    let at = |p: &str| serde_json::json!(root.join(p));
     let project = format!(
         r#"{{ "name": "scratch", "src": ".", "native-extensions": ["nat"],
-  "mounts": {{ "native": "{}", "std": "{}" }} }}"#,
+  "mounts": {{ "native": {}, "std": {} }} }}"#,
         at("lib/native"),
         at("lib"),
     );

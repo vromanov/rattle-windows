@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Changed in a fork of github.com/qubitpage/rattle-windows: see NOTICE.
 
 //! Terms deeper than the stack, made with no recursion as deep as they are. A stuck elimination of a stuck
 //! elimination is one flat value: evaluation adds a frame to it without stack, and read-back folds the
@@ -179,7 +180,8 @@ fn a_walk_handed_more_depth_than_there_is_stack_does_not_overflow_it() {
 /// A goal that holds a long numeral is told, as not shown, on a stack that has no room for a frame at each of its links.
 #[test]
 fn a_goal_with_a_long_numeral_is_read_in_a_loop() {
-    const ROOM: usize = 192 << 20;
+    // (a frame takes more room on Windows: what is done besides needs 256 MiB there)
+    const ROOM: usize = if cfg!(windows) { 320 << 20 } else { 192 << 20 };
     super::clauses_depth::on_a_stack_of(ROOM, || {
         let limits = antt_terms::store::Limits::on(StackBudget::at_thread_entry(ROOM));
         let text = format!("{DATA}c : P (suc 300000)\nc = ?\n");

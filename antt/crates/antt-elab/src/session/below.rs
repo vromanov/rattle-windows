@@ -780,7 +780,7 @@ fn beside_the_parts(dir: &std::path::Path, which: &str) -> std::path::PathBuf {
 /// what can't be removed under its new name is left, since nothing reads it.
 pub(crate) fn remove_the_parts(dir: &std::path::Path) -> std::io::Result<()> {
     let old = beside_the_parts(dir, "old");
-    match std::fs::rename(dir.join(CARRIED), &old) {
+    match crate::disk::rename(dir.join(CARRIED), &old) {
         Ok(()) => {
             let _ = std::fs::remove_dir_all(old);
             Ok(())
@@ -808,7 +808,7 @@ pub(crate) fn put_the_parts(
 ) -> Result<(), String> {
     let (new, folder) = (beside_the_parts(dir, "new"), dir.join(CARRIED));
     let put = write(&new).and_then(|()| {
-        (remove_the_parts(dir).and_then(|()| std::fs::rename(new.join(CARRIED), &folder)))
+        (remove_the_parts(dir).and_then(|()| crate::disk::rename(new.join(CARRIED), &folder)))
             .map_err(|e| format!("{}: {e}", folder.display()))
     });
     let _ = std::fs::remove_dir_all(new);

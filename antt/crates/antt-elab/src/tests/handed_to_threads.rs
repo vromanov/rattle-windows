@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Changed in a fork of github.com/qubitpage/rattle-windows: see NOTICE.
 
 //! What another thread begins without. Whoever adds a field decides: hand it on, or list it here.
 
@@ -10,6 +11,7 @@ const NOT_FOR_A_BODY: &str = "
     skipped_on_reads_unknown key_prefix pack encode lists groups loader not_entered opened_late came_upon not_read_back
     limit_felt felt_as_stated units decls info open_refused question_met fields_opened note_types counts_goals for_a_print whole_types filled gather
     reported rests_on signatures block_uses in_a_trial opened_here bound_here stands_here
+    stored_by_form given search_limit
     judging_a_probe earlier checks may_cite privacy instances instances_read instances_brought unscoped_instances
     names_pass instances_pass door shares most_levels";
 

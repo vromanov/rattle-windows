@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Changed in a fork of github.com/qubitpage/rattle-windows: see NOTICE.
 
 //! The clause compiler end to end (spec §6 through the kernel's front door): functions written
 //! by clauses elaborate to eliminators, are admitted by the kernel, and compute.
@@ -1004,14 +1005,8 @@ fn the_cores_rules_catch_no_unwind() {
             } else if std::fs::read_to_string(&path)
                 .is_ok_and(|it| it.contains("catch(") || it.contains("catch_unwind("))
             {
-                out.push(
-                    path.display()
-                        .to_string()
-                        .rsplit_once("src/")
-                        .expect("under src")
-                        .1
-                        .to_string(),
-                );
+                let path = super::slashed(&path);
+                out.push(path.rsplit_once("src/").expect("under src").1.to_string());
             }
         }
     }

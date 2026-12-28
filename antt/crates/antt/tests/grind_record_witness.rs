@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Changed in a fork of github.com/qubitpage/rattle-windows: see NOTICE.
 
 //! Regression tests for openrattles/rattle#92 (anthropics/rattle#162):
 //! `grind` constructs witnesses of record types at goals asking for one.
@@ -57,10 +58,10 @@ fn check(tag: &str, body: &str) -> std::process::Output {
     let dir = tmp.join(format!("grind-rec-wit-{tag}-{}", common::unique()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let at = |p: &str| root.join(p).display().to_string();
+    let at = |p: &str| serde_json::json!(root.join(p));
     let project = format!(
         r#"{{ "name": "scratch", "src": ".", "native-extensions": ["nat"],
-  "mounts": {{ "native": "{}", "std": "{}" }} }}"#,
+  "mounts": {{ "native": {}, "std": {} }} }}"#,
         at("lib/native"),
         at("lib"),
     );

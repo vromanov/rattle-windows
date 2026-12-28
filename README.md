@@ -132,8 +132,6 @@ The rest:
 - Both programs import only DLLs that Windows 11 brings, and each command refuses its program otherwise. They were not
   tried on a freshly installed Windows.
 - The first compiler comes from a toolchain: these sources don't bootstrap from nothing.
-- Of the 6,334 tests of AnTT's elaborator that ran on Windows, 31 fail, with the changes from rattle-foundation and
-  without them. Most of them compare paths written with `/`.
 - `coil rattle` runs each compiler in Coil's sandbox. Nobody has reviewed all of the port's sources, so run the
   compiler that you built in a sandbox too.
 
@@ -146,6 +144,20 @@ coil all rattle/bootstrap/image/windows        # the pack's reader and the step 
 cd out\dll-tree\winlibc                        # after coil dll . out
 cargo +nightly-2026-08-15 test                 # the part of libc made of Windows calls
 ```
+
+The tests of AnTT's elaborator run on Windows with this fork's stand-ins for `libc` and `mimalloc`. In Git Bash, from
+the root of the checkout:
+
+```
+cd antt
+W=../rattle/bootstrap/image/windows
+cargo +nightly-2026-08-15 test -p antt-elab --lib \
+    --config "patch.crates-io.libc.path='$W/winlibc'" --config "patch.crates-io.mimalloc.path='$W/mimalloc'"
+git checkout Cargo.lock                        # cargo wrote the stand-ins into it
+```
+
+6,335 tests pass, none fails, and 43 are marked to be left out. Don't add `--release`: some tests need the debug
+assertions.
 
 To take in what upstream changed, then build and test again:
 

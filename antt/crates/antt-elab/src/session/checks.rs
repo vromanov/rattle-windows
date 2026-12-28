@@ -1505,7 +1505,7 @@ fn write_parts(
         let left = (graph.index.get(&name))
             .filter(|k| !idle[**k] && graph.left_for_other_limits.contains(k));
         if own.holds(&name) && !stated.contains(name.as_str()) && !left.is_some_and(over_a_hole) {
-            std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            crate::disk::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         }
     }
     if own.hands_back {

@@ -9,6 +9,7 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use crate::pack::{Node, pack};
+use crate::shared::patiently;
 
 fn packed(path: &Path) -> Option<Node> {
     pack()?.find(path)
@@ -157,7 +158,7 @@ impl File {
         match packed(path.as_ref()) {
             Some(Node::File(bytes)) => Ok(File::Packed(io::Cursor::new(bytes))),
             Some(Node::Folder(_)) => Err(a_folder()),
-            None => std::fs::File::open(path).map(File::Disk),
+            None => patiently(path.as_ref(), || std::fs::File::open(path.as_ref())).map(File::Disk),
         }
     }
 
@@ -229,14 +230,14 @@ pub fn read(path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
             Ok(all)
         }
         Some(Node::Folder(_)) => Err(a_folder()),
-        None => std::fs::read(path),
+        None => patiently(path.as_ref(), || std::fs::read(path.as_ref())),
     }
 }
 
 pub fn read_to_string(path: impl AsRef<Path>) -> io::Result<String> {
     match packed(path.as_ref()) {
         Some(_) => String::from_utf8(read(path)?).map_err(|_| io::ErrorKind::InvalidData.into()),
-        None => std::fs::read_to_string(path),
+        None => patiently(path.as_ref(), || std::fs::read_to_string(path.as_ref())),
     }
 }
 

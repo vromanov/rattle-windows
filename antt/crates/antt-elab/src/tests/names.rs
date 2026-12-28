@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Changed in a fork of github.com/qubitpage/rattle-windows: see NOTICE.
 
 //! [`NameTable`]: the names another front end hands antt (src/names.rs).
 
@@ -389,11 +390,7 @@ fn a_format_string_puts_no_brace_right_before_a_name() {
             let n = (std::fs::read_to_string(f).expect("a source file"))
                 .matches(&three)
                 .count();
-            let name = f
-                .strip_prefix(&src)
-                .expect("under src")
-                .display()
-                .to_string();
+            let name = super::slashed(f.strip_prefix(&src).expect("under src"));
             (n > 0).then_some((name, n))
         })
         .collect();
@@ -408,11 +405,7 @@ fn a_format_string_puts_no_brace_right_before_a_name() {
         .filter_map(|f| {
             let text = std::fs::read_to_string(f).expect("a source file");
             let n = text.matches("{{…").count() + text.matches("{{▢").count();
-            let name = f
-                .strip_prefix(&src)
-                .expect("under src")
-                .display()
-                .to_string();
+            let name = super::slashed(f.strip_prefix(&src).expect("under src"));
             (n > 0).then_some((name, n))
         })
         .collect();
@@ -421,11 +414,7 @@ fn a_format_string_puts_no_brace_right_before_a_name() {
     // lexer's says what may follow a binder's dot, `x. {…}`.
     let to_fill: Vec<(String, usize)> = (files.iter())
         .filter_map(|f| {
-            let name = f
-                .strip_prefix(&src)
-                .expect("under src")
-                .display()
-                .to_string();
+            let name = super::slashed(f.strip_prefix(&src).expect("under src"));
             let text = std::fs::read_to_string(f).expect("a source file");
             let n = text.matches("{…").count() + text.matches("{▢").count();
             (name.starts_with("matter") && n > 0).then_some((name, n))

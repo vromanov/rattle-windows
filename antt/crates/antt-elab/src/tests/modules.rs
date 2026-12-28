@@ -16136,6 +16136,10 @@ fn a_name_that_cannot_be_read_by_eye_is_an_error_not_a_skip() {
         ("tail", "src/Thm.antt ", r#""Thm.antt ""#, space),
         ("head", "src/ Thm.antt", r#"" Thm.antt""#, space),
     ] {
+        // (Windows takes no control character in a name, and drops a space at its end)
+        if cfg!(windows) && ["line", "icon", "tail"].contains(&tag) {
+            continue;
+        }
         let e = check(tag, plain, extra).expect_err(extra);
         assert!(e.contains(shown) && e.contains(why), "{extra:?}: {e}");
         assert!(

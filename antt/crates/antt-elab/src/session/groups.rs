@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Changed in a fork of github.com/qubitpage/rattle-windows: see NOTICE.
 
 //! A group's admission, its units, and probes.
 
@@ -223,7 +224,7 @@ impl Elaborating {
                         }
                     } else {
                         self.pack = None;
-                        let removed = std::fs::remove_file(&path);
+                        let removed = crate::disk::remove_file(&path);
                         format!("panicked; {}", removal_words(&path, &removed))
                     };
                     let place = lent_by.unwrap_or_else(|| path.display().to_string());
